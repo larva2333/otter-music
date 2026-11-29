@@ -860,11 +860,11 @@ export function FullScreenPlayer({
                 <Button
                   variant="ghost"
                   size="icon"
-                  className="relative z-10 h-12 w-12 text-white/60 hover:bg-white/10 hover:text-white"
+                  className="relative z-10 h-8 w-8 text-white/60 hover:bg-white/10 hover:text-white"
                   aria-label="更多帮助"
                   title="更多帮助"
                 >
-                  <HelpCircle className="size-6" strokeWidth={1.5} />
+                  <HelpCircle className="size-5" strokeWidth={1.5} />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-auto min-w-[7.5rem]">

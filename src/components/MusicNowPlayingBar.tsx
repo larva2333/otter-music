@@ -1,7 +1,6 @@
 "use client";
 
 import { ListVideo, Pause, Play, SkipBack, SkipForward } from "lucide-react";
-import { SpinnerDots } from "@/components/ui/spinner-dots";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { useMusicStore } from "@/store/music-store";
 import { useShallow } from "zustand/react/shallow";
@@ -283,6 +282,18 @@ function bindGlobalDragListeners(
  * - 浅色有彩封面：取封面色相，压深至浓郁深色（L=24）配深色圆球，保持强烈反差；
  * - 无彩色封面 / 未开启封面背景：采用高反差中性前景（浅底墨黑 / 深底亮银），与播放按钮同系。
  */
+function getContrastIconColor(bg: string): string {
+  if (bg === "#ffffff") return "#0f172a";
+  if (bg === "#0f172a") return "#ffffff";
+  const match = bg.match(/\d+/g);
+  if (match && match.length >= 3) {
+    const [r, g, b] = match.map(Number);
+    const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    return luma >= 0.55 ? "#0f172a" : "#ffffff";
+  }
+  return "#ffffff";
+}
+
 function buildBottomProgressPalette(
   colors: SodaColors | null,
   lightTint: boolean,
@@ -1026,21 +1037,21 @@ export function MusicNowPlayingBar({
                         : "text-muted-foreground/80"
                   )}
                 />
-                <span
-                  data-testid="now-playing-time"
-                  className={cn(
-                    "ml-auto shrink-0 text-xs tabular-nums transition-colors duration-300",
-                    lightTint
-                      ? "text-foreground/55"
-                      : tinted
-                        ? "text-white/65"
-                        : "text-muted-foreground/85"
-                  )}
-                >
-                  {timeText}
-                </span>
               </>
             )}
+            <span
+              data-testid="now-playing-time"
+              className={cn(
+                "ml-auto shrink-0 text-xs tabular-nums transition-colors duration-300",
+                lightTint
+                  ? "text-foreground/55"
+                  : tinted
+                    ? "text-white/65"
+                    : "text-muted-foreground/85"
+              )}
+            >
+              {timeText}
+            </span>
           </div>
 
           <div
@@ -1234,23 +1245,25 @@ export function MusicNowPlayingBar({
                 {showLoading ? (
                   <div
                     data-testid="now-playing-progress-loading"
-                    className={cn(
-                      "flex items-center justify-center rounded-full transition-[width,height] duration-150",
-                      progressExpanded ? "h-3 w-3" : "h-2 w-2"
-                    )}
-                    style={{ backgroundColor: progressPalette.thumbBg }}
+                    className="flex h-2.5 w-2.5 items-center justify-center rounded-full"
+                    style={{
+                      backgroundColor: progressPalette.thumbBg,
+                      boxShadow: progressPalette.thumbShadow,
+                    }}
                   >
-                    <SpinnerDots
-                      className="h-full w-full"
-                      style={{ color: progressPalette.fillBg }}
+                    <span
+                      className="h-2 w-2 animate-spin rounded-full border-[1.5px] border-t-transparent"
+                      style={{
+                        borderColor: getContrastIconColor(progressPalette.thumbBg),
+                        borderTopColor: "transparent",
+                      }}
                     />
                   </div>
                 ) : (
                   <div
                     className={cn(
                       "rounded-full transition-[width,height,transform] duration-150",
-                      progressExpanded ? "h-2.5 w-2.5" : "h-1.5 w-1.5",
-                      isDragging && "scale-125"
+                      progressExpanded ? "h-2.5 w-2.5" : "h-1.5 w-1.5"
                     )}
                     style={{
                       backgroundColor: progressPalette.thumbBg,

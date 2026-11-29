@@ -3,6 +3,7 @@
 import {
   memo,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useCallback,
@@ -560,16 +561,42 @@ export function LyricsPanel({
     };
   }, [track, trackId, lyricId, source, active]);
 
+  const hasInitialPositionedRef = useRef(false);
+
   useEffect(() => {
+    hasInitialPositionedRef.current = false;
+  }, [trackId, lyrics.length]);
+
+  useLayoutEffect(() => {
     if (isUserScrolling || followPaused) return;
 
     const container = viewportRef.current;
     const el = lineRefs.current[activeIndex];
 
-    if (!container || !el) return;
+    if (
+      activeIndex < 0 ||
+      !container ||
+      !el ||
+      container.clientHeight <= 0 ||
+      el.clientHeight <= 0
+    )
+      return;
 
     const offset =
       el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
+
+    if (!hasInitialPositionedRef.current) {
+      hasInitialPositionedRef.current = true;
+      isAutoScrollingRef.current = true;
+      container.scrollTo({
+        top: offset,
+        behavior: "auto",
+      });
+      requestAnimationFrame(() => {
+        isAutoScrollingRef.current = false;
+      });
+      return;
+    }
 
     isAutoScrollingRef.current = true;
 

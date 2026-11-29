@@ -67,6 +67,7 @@ describe("MusicNowPlayingBar", () => {
       queue: [sampleTrack],
       currentIndex: 0,
       isPlaying: false,
+      isLoading: false,
       currentAudioTime: 10,
       duration: 100,
       coverStyle: "vinyl",
@@ -157,6 +158,44 @@ describe("MusicNowPlayingBar", () => {
     ).not.toBeNull();
 
     expectControlsVisible(false);
+  });
+
+  it("缓冲中把进度小球替换成转圈 loading", () => {
+    vi.useFakeTimers();
+    try {
+      renderBar();
+      expect(
+        document.querySelector('[data-testid="now-playing-progress-loading"]')
+      ).toBeNull();
+
+      act(() => {
+        useMusicStore.setState({ isLoading: true });
+      });
+      act(() => vi.advanceTimersByTime(299));
+      expect(
+        document.querySelector('[data-testid="now-playing-progress-loading"]')
+      ).toBeNull();
+
+      act(() => vi.advanceTimersByTime(1));
+      const spinner = document.querySelector<HTMLElement>(
+        '[data-testid="now-playing-progress-loading"]'
+      )!;
+      expect(spinner).not.toBeNull();
+      const dots = spinner.querySelector<HTMLElement>('[role="status"]')!;
+      expect(dots).not.toBeNull();
+      expect(dots.getAttribute("aria-label")).toBe("加载中");
+      expect(dots.getAttribute("class")).toContain("animate-spin");
+      expect(dots.querySelectorAll("line")).toHaveLength(12);
+
+      act(() => {
+        useMusicStore.setState({ isLoading: false });
+      });
+      expect(
+        document.querySelector('[data-testid="now-playing-progress-loading"]')
+      ).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("单击左侧唱片进入播放页，且不展开控制按钮", () => {

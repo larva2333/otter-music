@@ -17,6 +17,8 @@ interface QueuePageProps {
   onBack?: () => void;
   /** embedded：嵌在「歌单」页的 type 里，不带 PageLayout 头部 */
   embedded?: boolean;
+  /** 拖拽排序回调，传入后多选态出现拖拽把手 */
+  onReorder?: (newOrder: MusicTrack[]) => void;
 }
 
 export function QueuePage({
@@ -28,6 +30,7 @@ export function QueuePage({
   onClear,
   onBack,
   embedded,
+  onReorder,
 }: QueuePageProps) {
   const clearButton =
     queue.length > 0 ? (
@@ -61,6 +64,7 @@ export function QueuePage({
       dense
       showInlineCover
       tracks={queue}
+      onExternalReorder={onReorder}
       icon={<ListVideo className="h-8 w-8 text-primary/80" />}
       onPlay={onPlay}
       onRemove={onRemove}

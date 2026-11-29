@@ -373,6 +373,25 @@ export function LocalMusicPage({
           showReplaceSource={false}
           showInlineCover
           tracks={tracks}
+          onExternalReorder={(newOrder) => {
+            // 本地音乐列表 = 本地文件 + 下载记录混排。拖拽后的 newOrder 里
+            // 只有 source=local 的项能映射回 LocalMusicFile（url_id = localPath），
+            // 下载记录没有对应文件，按原顺序留在末尾。
+            const byPath = new Map(files.map((f) => [f.localPath, f]));
+            const reorderedFiles: typeof files = [];
+            const leftovers: typeof files = [];
+            for (const track of newOrder) {
+              if (track.source === "local") {
+                const file = byPath.get(track.url_id || track.pic_id || "");
+                if (file) {
+                  reorderedFiles.push(file);
+                  byPath.delete(file.localPath);
+                }
+              }
+            }
+            byPath.forEach((f) => leftovers.push(f));
+            updateFiles(() => [...reorderedFiles, ...leftovers]);
+          }}
           icon={<HardDriveDownload className="h-8 w-8 text-primary/80" />}
           onPlay={handlePlay}
           currentTrackId={currentTrackId}

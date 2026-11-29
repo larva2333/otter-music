@@ -419,6 +419,10 @@ export function MusicTrackList({
   }, [preselectedIds]);
 
   const resetSelection = useCallback(() => {
+    // 系统返回键 / 侧边返回手势会打断正在进行的长按笔刷 touch 序列，
+    // touchend 不派发 → finish 不跑 → dragSelecting 残留为 true，
+    // 下次横滑切页会被 isDragSelecting() 吃掉一次。退出多选时强制收尾。
+    stopDragSelectRef.current?.();
     setIsSelectionMode(false);
     setSelectedIds(new Set());
     onSelectionModeChange?.(false);

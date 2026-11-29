@@ -43,8 +43,14 @@ vi.mock("@/hooks/use-load-more-on-visible", () => ({
   useLoadMoreOnVisible: vi.fn(),
 }));
 
+const tabReclickMocks = vi.hoisted(() => ({
+  handler: undefined as (() => void) | undefined,
+}));
+
 vi.mock("@/hooks/use-tab-reclick", () => ({
-  useTabReclick: vi.fn(),
+  useTabReclick: (_tabId: string, handler: () => void) => {
+    tabReclickMocks.handler = handler;
+  },
 }));
 
 vi.mock("@/hooks/useSearchBackClear", () => ({
@@ -81,6 +87,7 @@ describe("MinePage", () => {
     (
       globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
     ).IS_REACT_ACT_ENVIRONMENT = true;
+    tabReclickMocks.handler = undefined;
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -112,6 +119,37 @@ describe("MinePage", () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  it("再次点击底部歌单 tab 循环切到下一个子 tab", async () => {
+    // jsdom 没有 Element.scrollTo，reclick handler 会调用它滚回顶部
+    const scrollTo = vi.fn();
+    Object.defineProperty(HTMLElement.prototype, "scrollTo", {
+      configurable: true,
+      value: scrollTo,
+    });
+
+    await act(async () => {
+      root.render(
+        <MemoryRouter>
+          <MinePage onSelectPlaylist={vi.fn()} />
+        </MemoryRouter>
+      );
+    });
+
+    const activePane = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>("[data-mine-pane]")
+      ).find((el) => el.getAttribute("aria-hidden") === "false");
+    expect(activePane()?.getAttribute("data-mine-pane")).toBe("mine");
+
+    // 我的歌单 → 播放列表 → 播放历史 → 本地音乐 → 回到我的歌单
+    for (const expected of ["queue", "history", "local", "mine"]) {
+      await act(async () => {
+        tabReclickMocks.handler?.();
+      });
+      expect(activePane()?.getAttribute("data-mine-pane")).toBe(expected);
+    }
   });
 
   it("places 导入/新建 buttons below title with search input and filters playlists by name", async () => {

@@ -646,6 +646,29 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
       ),
   });
 
+  // 歌单项本身放得下时不让面板滚动：面板底部有 144px 留白（给播放条让位），
+  // 它被算进 scrollHeight，导致 9 个歌单时也能上滑 8px。扣掉留白判断真实内容
+  // 是否溢出，没溢出就锁住，被"吃掉"的只是留白，歌单项一项都不会少。
+  useEffect(() => {
+    const el = minePaneRef.current;
+    if (!el) return;
+    const apply = () => {
+      const pad = parseFloat(getComputedStyle(el).paddingBottom) || 0;
+      const fits = el.scrollHeight - pad <= el.clientHeight + 1;
+      el.style.overflowY = fits ? "hidden" : "";
+      if (fits) el.scrollTop = 0;
+    };
+    apply();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    Array.from(el.children).forEach((c) => ro.observe(c));
+    return () => {
+      ro.disconnect();
+      el.style.overflowY = "";
+    };
+  }, [mineVisible, normalizedQuery, filteredPlaylists.length]);
+
   /* 切 type 的唯一入口：同时把目标面板标记为「已挂载」，两件事在同一次
      setState 批次里，面板不会晚一帧才出现。 */
   const activateTab = useCallback((id: MineTab) => {
@@ -724,24 +747,27 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
     );
   }, []);
 
-  // 空闲时自动预挂载左右直接邻居，避免手势刚启动时临时挂载重列表卡顿
+  // 首屏后立刻预挂载全部面板：播放历史/本地音乐首次挂载要读 store、等本地
+  // 音乐 hydration，现场挂载会让冷启动后的切换卡 100ms+。一次性在首帧后挂好，
+  // 切过去只剩显示；固定延迟（如 900ms）挡不住用户冷启动立刻切的场景。
   useEffect(() => {
     if (!isPageActive) return;
-    const targets = [
-      MINE_TABS[activeIndex - 1]?.id,
-      MINE_TABS[activeIndex + 1]?.id,
-    ].filter((id): id is MineTab => Boolean(id));
-    if (targets.every((id) => visitedTabs.has(id))) return;
-    const timer = setTimeout(() => {
+    const allIds = MINE_TABS.map((t) => t.id);
+    if (allIds.every((id) => visitedTabs.has(id))) return;
+
+    const mountAll = () => {
       setVisitedTabs((prev) => {
-        if (targets.every((id) => prev.has(id))) return prev;
+        if (allIds.every((id) => prev.has(id))) return prev;
         const next = new Set(prev);
-        targets.forEach((id) => next.add(id));
+        allIds.forEach((id) => next.add(id));
         return next;
       });
-    }, 180);
-    return () => clearTimeout(timer);
-  }, [isPageActive, activeIndex, visitedTabs]);
+    };
+    // 首帧渲染完再挂，不抢首屏；rAF 比 setTimeout(900) 快得多，
+    // 用户冷启动进来立刻切 tab 时面板已就位。
+    const raf = requestAnimationFrame(() => requestAnimationFrame(mountAll));
+    return () => cancelAnimationFrame(raf);
+  }, [isPageActive, visitedTabs]);
 
   // 非邻近面板用 hidden 移出渲染树，切出前保存 scrollTop、切近时同步还原
   const prevMineIdxRef = useRef(activeIndex);
@@ -792,8 +818,11 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
     }
   );
 
-  // 再次点击底部「歌单」tab：不再切换顶部 type，仅将当前列表滚回顶部
+  // 再次点击底部「歌单」tab：有子 tab 就循环切到下一个 type，跟发现页各
+  // section 的行为一致（见 BillboardSection / MineSection 的 useTabReclick）。
   useTabReclick("mine", () => {
+    const next = MINE_TABS[(activeIndex + 1) % MINE_TABS.length];
+    if (next) activateTab(next.id);
     viewportRef.current
       ?.querySelector<HTMLElement>("[data-page-scroll]")
       ?.scrollTo({ top: 0, behavior: "smooth" });
@@ -870,6 +899,9 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
   }, [filteredPlaylists]);
 
   const resetPlaylistSelection = useCallback(() => {
+    // 侧边返回手势会打断长按笔刷的 touch 序列，touchend 不派发导致
+    // dragSelecting 残留，下次横滑被吃掉一次。退出多选时强制收尾。
+    stopDragSelectRef.current?.();
     setIsPlaylistSelectionMode(false);
     setSelectedPlaylistIds(new Set());
   }, []);
@@ -1283,16 +1315,12 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
               >
                 {visitedTabs.has("mine") ? (
                   <div
-                    ref={minePaneRef}
                     data-mine-pane="mine"
-                    // 只有当前可见的面板挂 data-page-scroll：回顶 / 滚动恢复都按这个标记
-                    // 找容器，其余面板不参与。
-                    data-page-scroll={activeTab === "mine" ? "" : undefined}
                     aria-hidden={activeTab !== "mine"}
-                    className="flex-1 min-h-0 overflow-y-auto scrollbar-hide pb-bottom-stack"
+                    className="flex flex-1 min-h-0 flex-col overflow-hidden"
                   >
                     {/* Header：与「我的喜欢」及另外 3 个列表一致（标题+右上角按钮 + 整宽圆角搜索框） */}
-                    <div>
+                    <div className="shrink-0">
                       <div className="flex shrink-0 items-center gap-2 px-5 pt-2 pb-2.5">
                         <h2 className="line-clamp-1 text-base font-bold tracking-wide text-foreground">
                           我的歌单
@@ -1302,9 +1330,9 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                         </span>
                         <div className="ml-auto flex shrink-0 items-center gap-1.5">
                           <Button
-                            variant="secondary"
+                            variant="ghost"
                             size="icon"
-                            className="h-8 w-8 rounded-full shrink-0"
+                            className="h-8 w-8 rounded-full shrink-0 bg-primary/10 text-primary hover:bg-primary/20 hover:text-primary"
                             aria-label="导入歌单"
                             title="导入"
                             onClick={() => setIsImportOpen(true)}
@@ -1312,9 +1340,9 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                             <Import className="h-4 w-4" />
                           </Button>
                           <Button
-                            variant="secondary"
+                            variant="ghost"
                             size="icon"
-                            className="h-8 w-8 rounded-full shrink-0"
+                            className="h-8 w-8 rounded-full shrink-0 bg-primary/10 text-primary hover:bg-primary/20 hover:text-primary"
                             aria-label="新建歌单"
                             title="新建"
                             onClick={() => setIsCreateOpen(true)}
@@ -1391,7 +1419,13 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                       />
                     </div>
 
-                    <div>
+                    <div
+                      ref={minePaneRef}
+                      // 只有当前可见的面板挂 data-page-scroll：回顶 / 滚动恢复都按这个标记
+                      // 找容器，其余面板不参与。
+                      data-page-scroll={activeTab === "mine" ? "" : undefined}
+                      className="flex-1 min-h-0 overflow-y-auto overscroll-none scrollbar-hide pb-bottom-stack"
+                    >
                       {activePlaylists.length === 0 ? (
                         <div className="flex flex-col items-center justify-center px-5 py-10 text-center">
                           <PlaylistIcon className="h-10 w-10 text-muted-foreground/40 mb-2" />
@@ -1818,6 +1852,9 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                     <QueuePage
                       embedded
                       queue={queue}
+                      onReorder={(newOrder) =>
+                        useMusicStore.getState().reorderQueue(newOrder)
+                      }
                       currentTrackId={currentTrackId}
                       isPlaying={isPlaying}
                       onPlay={queueOnPlay}
@@ -1856,6 +1893,9 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                       showInlineCover
                       tracks={history}
                       icon={<History className="h-8 w-8 text-primary/80" />}
+                      onExternalReorder={(newOrder) =>
+                        useHistoryStore.getState().reorderHistory(newOrder)
+                      }
                       onPlay={historyOnPlay}
                       onRemove={(track) =>
                         useHistoryStore.getState().removeFromHistory(track.id)
@@ -1865,9 +1905,9 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                       action={
                         history.length > 0 ? (
                           <Button
-                            variant="secondary"
+                            variant="ghost"
                             size="icon"
-                            className="h-8 w-8 rounded-full"
+                            className="h-8 w-8 rounded-full bg-primary/10 text-primary hover:bg-primary/20 hover:text-primary"
                             aria-label="清空播放历史"
                             onClick={async () => {
                               if (

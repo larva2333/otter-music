@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { useShallow } from "zustand/react/shallow";
 import { useExitLayer } from "@/hooks/useExitLayer";
 import { useTapTopToScrollTop } from "@/hooks/useTapTopToScrollTop";
+import { useGestureNav } from "@/hooks/useGestureNav";
 import { useScrollRestoration } from "@/hooks/useScrollRestoration";
 import { readTranslateX } from "@/hooks/use-pager-swipe";
 import {
@@ -131,6 +132,10 @@ export function RootLayout() {
   useTapTopToScrollTop();
 
   const isTab = isRootTabPathname(location.pathname);
+
+  // 二级页（歌单详情 / 搜索结果等）播放条贴底，隐藏系统手势条防误触切屏；
+  // 回到 tab 页恢复。沉浸 sticky：边缘上滑仍可临时唤出。
+  useGestureNav(!isTab);
 
   // 二级页返回时恢复列表位置；根 tab 页本身保活，由 scroll-snapshot 单帧还原，
   // 不在这里跑 30 帧 rAF 循环抢占滑动帧率。

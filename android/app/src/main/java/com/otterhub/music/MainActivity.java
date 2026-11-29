@@ -37,10 +37,25 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(DesktopLyricPlugin.class);
         registerPlugin(AppInstallerPlugin.class);
         registerPlugin(CacheManagerPlugin.class);
+        registerPlugin(GestureNavPlugin.class);
         super.onCreate(savedInstanceState);
         useTransientSystemBars();
         applyWebViewBackground();
         allowMixedContentAudio();
+        disableWebViewOverscroll();
+    }
+
+    /**
+     * 关掉 WebView 整体的橡皮筋 / 视口 pan：
+     * 1) 歌单页内容不足一屏时往上滑，整个 WebView 会被拽着上移（"整体上缩一下"）；
+     * 2) 键盘弹出后继续滑动，visualViewport 会被 pan 到键盘区域，
+     *    把本该藏在键盘后面的播放条和导航栏露出来。
+     * 这两个都是 WebView 容器级的 overScroll 行为，Web 层 overscroll-behavior
+     * 在 Android WebView 上不可靠，只能在原生层关。DOM 内部列表滚动不受影响。
+     */
+    private void disableWebViewOverscroll() {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        getBridge().getWebView().setOverScrollMode(View.OVER_SCROLL_NEVER);
     }
 
     /**

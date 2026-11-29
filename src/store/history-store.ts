@@ -19,6 +19,8 @@ interface HistoryState {
   removeFromHistory: (trackId: string) => void;
   /** 批量删除：和歌单页的 removeBatchFromPlaylist 对齐 */
   removeBatchFromHistory: (trackIds: string[]) => void;
+  /** 多选拖拽排序：整表替换（调用方传 arrayMove 后的顺序） */
+  reorderHistory: (newOrder: MusicTrack[]) => void;
   clearHistory: () => void;
 }
 
@@ -53,6 +55,8 @@ export const useHistoryStore = create<HistoryState>()(
             history: state.history.filter((t) => !ids.has(t.id)),
           };
         }),
+
+      reorderHistory: (newOrder) => set({ history: newOrder }),
 
       clearHistory: () => set({ history: [] }),
     }),

@@ -438,7 +438,10 @@ export function MusicSearchView({
     focused: isInputFocused,
     value: searchQuery,
     onClear: () => resetSearch(),
-    onDismiss: () => searchInputRef.current?.blur(),
+    onDismiss: () => {
+      searchInputRef.current?.blur();
+      closeHistory();
+    },
   });
 
   /* ---------------- 请求核心 ---------------- */
@@ -656,14 +659,27 @@ export function MusicSearchView({
           }
         />
       )}
-      <div data-tap-top="" className="shrink-0 px-4 py-3">
+      <div
+        data-tap-top=""
+        className={cn("shrink-0 px-4", historyOpen ? "py-2" : "py-3")}
+      >
         <div ref={wrapperRef} className="relative w-full">
           {/* 搜索框主体：沿用「我的喜欢」胶囊样式，首页高度与宽度更大便于点击 */}
           <div className="relative">
             {searchLoading ? (
-              <Loader2 className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-primary" />
+              <Loader2
+                className={cn(
+                  "absolute top-1/2 h-4 w-4 -translate-y-1/2 animate-spin text-primary",
+                  historyOpen ? "left-3" : "left-3.5"
+                )}
+              />
             ) : (
-              <Search className="absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Search
+                className={cn(
+                  "absolute top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground",
+                  historyOpen ? "left-3" : "left-3.5"
+                )}
+              />
             )}
 
             <Input
@@ -676,8 +692,9 @@ export function MusicSearchView({
               onBlur={handleInputBlur}
               placeholder="搜索音乐、歌手或专辑..."
               className={cn(
-                "h-11 w-full rounded-full pl-10 text-sm",
-                searchQuery && "pr-10"
+                "w-full rounded-full text-sm",
+                historyOpen ? "h-9 pl-9" : "h-11 pl-10",
+                searchQuery && (historyOpen ? "pr-9" : "pr-10")
               )}
             />
 
@@ -742,7 +759,7 @@ export function MusicSearchView({
           <div
             ref={resultsScrollRef}
             data-page-scroll=""
-            className="flex h-full min-h-0 flex-col overflow-y-auto"
+            className="flex h-full min-h-0 flex-col overflow-y-auto overscroll-none"
           >
             <MusicTrackList
               tracks={searchResults}

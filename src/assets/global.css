@@ -403,6 +403,9 @@
   body {
     -webkit-user-select: none;
     user-select: none;
+    /* 列表滚到底后不要把滚动链传给 body，否则整页（含播放条/导航栏）
+       会被 WebView 的橡皮筋效果拽着上移。下拉刷新是自实现的 touch 逻辑，不受影响。 */
+    overscroll-behavior: none;
   }
 
   input,

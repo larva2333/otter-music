@@ -6,6 +6,17 @@ import { srgbToLab, type SodaColors } from "@/lib/utils/soda-color";
 import { BG_DARK_MAX, BG_LIGHT_DARK_MAX } from "@/lib/theme-background";
 import { renderThemeBackgroundOffThread } from "@/lib/cover-color-client";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { MusicProviderFactory } from "@/lib/music-provider";
+import type { MusicSource } from "@/types/music";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/utils";
 import { LyricsPanel } from "./LyricsPanel";
@@ -26,7 +37,9 @@ import {
   SkipForward,
   Play,
   Pause,
-  SquareArrowOutUpRight,
+  HelpCircle,
+  Image as ImageIcon,
+  FileText,
   Maximize2,
   MessageCircleMore,
 } from "lucide-react";
@@ -50,6 +63,8 @@ import toast from "react-hot-toast";
 import { useCoverColors } from "@/hooks/useCoverColors";
 import { useCoverWhiteBands } from "@/hooks/useCoverWhiteBands";
 import { useLandscapeMode } from "@/hooks/useLandscapeMode";
+import { useExitLayer } from "@/hooks/useExitLayer";
+import { musicApi } from "@/lib/music-api";
 import { scrollPageToTop } from "@/lib/scroll-to-top";
 import {
   consumeSwipeArmCut,
@@ -456,6 +471,21 @@ export function FullScreenPlayer({
    * 共用这一个状态，LyricsPanel 不再自己持有。
    */
   const [lyricStyleOpen, setLyricStyleOpen] = useState(false);
+  const [helpMenuOpen, setHelpMenuOpen] = useState(false);
+  const [lyricsSessionKey, setLyricsSessionKey] = useState(0);
+  const { push: pushExitLayer, pop: popExitLayer } = useExitLayer();
+
+  useEffect(() => {
+    if (isFullScreen) {
+      setLyricsSessionKey((k) => k + 1);
+    }
+  }, [isFullScreen]);
+
+  useEffect(() => {
+    if (!helpMenuOpen) return;
+    const id = pushExitLayer({ close: () => setHelpMenuOpen(false) });
+    return () => popExitLayer(id);
+  }, [helpMenuOpen, pushExitLayer, popExitLayer]);
   /** 风格菜单刚关闭的时刻：紧接着的那次点击只用于关菜单，不要切歌词页 */
   const styleMenuClosedAtRef = useRef(0);
 
@@ -778,7 +808,7 @@ export function FullScreenPlayer({
             type="button"
             data-lyrics-scrolltop=""
             aria-label="歌词回到顶部"
-            className="absolute inset-x-0 top-[calc(1rem+var(--safe-area-top))] bottom-[-0.75rem]"
+            className="absolute inset-x-0 top-[calc(1rem+var(--safe-area-top))] bottom-[-0.75rem] z-[5]"
             onClick={(e) => {
               e.stopPropagation();
               scrollPageToTop();
@@ -825,16 +855,132 @@ export function FullScreenPlayer({
               <Maximize2 className="h-5 w-5" />
             </Button>
           ) : (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="relative z-10 h-12 w-12 text-white/60 hover:bg-white/10 hover:text-white"
-              onClick={handleShare}
-              aria-label="分享"
-              title="分享"
-            >
-              <SquareArrowOutUpRight className="h-5 w-5" />
-            </Button>
+            <DropdownMenu open={helpMenuOpen} onOpenChange={setHelpMenuOpen}>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="relative z-10 h-12 w-12 text-white/60 hover:bg-white/10 hover:text-white"
+                  aria-label="更多帮助"
+                  title="更多帮助"
+                >
+                  <HelpCircle className="size-6" strokeWidth={1.5} />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-auto min-w-[7.5rem]">
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger className="gap-1.5 text-xs focus:text-white data-[state=open]:text-white [&>svg]:!text-current">
+                    <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+                    重新获取封面
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="w-auto min-w-[6.5rem]">
+                    {(
+                      [
+                        { id: "netease", label: "网易云" },
+                        { id: "qq", label: "QQ音乐" },
+                        { id: "kugou", label: "酷狗" },
+                        { id: "kuwo", label: "酷我" },
+                        { id: "migu", label: "咪咕" },
+                      ] as { id: MusicSource; label: string }[]
+                    ).map((src) => (
+                      <DropdownMenuItem
+                        key={src.id}
+                        className="text-xs"
+                        onClick={async () => {
+                          if (!currentTrack) return;
+                          const keyword = `${currentTrack.name} ${currentTrack.artist[0] ?? ""}`.trim();
+                          try {
+                            const provider = MusicProviderFactory.getProvider(src.id);
+                            const res = await provider.search(keyword, 1, 5);
+                            const matched = res.items[0];
+                            if (!matched) {
+                              toast.error(`${src.label}未找到匹配歌曲`);
+                              return;
+                            }
+                            const picUrl = await musicApi.getPic(
+                              matched.pic_id || matched.id,
+                              src.id,
+                              800,
+                              matched
+                            );
+                            if (picUrl) {
+                              await musicApi.clearPicCache(
+                                currentTrack.pic_id || currentTrack.id,
+                                currentTrack.source,
+                                800,
+                                currentTrack
+                              );
+                              toast.success(`已从${src.label}重新获取封面`);
+                            } else {
+                              toast.error(`${src.label}获取封面失败`);
+                            }
+                          } catch {
+                            toast.error(`${src.label}获取封面失败`);
+                          }
+                        }}
+                      >
+                        {src.label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+
+                <DropdownMenuSub>
+                  <DropdownMenuSubTrigger className="gap-1.5 text-xs focus:text-white data-[state=open]:text-white [&>svg]:!text-current">
+                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                    重新获取歌词
+                  </DropdownMenuSubTrigger>
+                  <DropdownMenuSubContent className="w-auto min-w-[6.5rem]">
+                    {(
+                      [
+                        { id: "netease", label: "网易云" },
+                        { id: "qq", label: "QQ音乐" },
+                        { id: "kugou", label: "酷狗" },
+                        { id: "kuwo", label: "酷我" },
+                        { id: "migu", label: "咪咕" },
+                      ] as { id: MusicSource; label: string }[]
+                    ).map((src) => (
+                      <DropdownMenuItem
+                        key={src.id}
+                        className="text-xs"
+                        onClick={async () => {
+                          if (!currentTrack) return;
+                          const keyword = `${currentTrack.name} ${currentTrack.artist[0] ?? ""}`.trim();
+                          try {
+                            const provider = MusicProviderFactory.getProvider(src.id);
+                            const res = await provider.search(keyword, 1, 5);
+                            const matched = res.items[0];
+                            if (!matched) {
+                              toast.error(`${src.label}未找到匹配歌曲`);
+                              return;
+                            }
+                            const lyric = await musicApi.getLyric(
+                              matched.lyric_id || matched.id,
+                              src.id,
+                              matched
+                            );
+                            if (lyric?.lyric) {
+                              await musicApi.clearLyricCache(
+                                currentTrack.lyric_id || currentTrack.id,
+                                currentTrack.source,
+                                currentTrack
+                              );
+                              toast.success(`已从${src.label}重新获取歌词`);
+                            } else {
+                              toast.error(`${src.label}获取歌词失败`);
+                            }
+                          } catch {
+                            toast.error(`${src.label}获取歌词失败`);
+                          }
+                        }}
+                      >
+                        {src.label}
+                      </DropdownMenuItem>
+                    ))}
+                  </DropdownMenuSubContent>
+                </DropdownMenuSub>
+              </DropdownMenuContent>
+            </DropdownMenu>
           )}
         </div>
       </header>
@@ -913,6 +1059,7 @@ export function FullScreenPlayer({
         {showLyrics ? (
           <div className="w-full h-full">
             <LyricsPanel
+              key={lyricsSessionKey}
               track={currentTrack}
               active={isFullScreen}
               stylePanelOpen={lyricStyleOpen}

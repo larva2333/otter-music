@@ -7,7 +7,7 @@ import type {
   SearchIntent,
   SearchSuggestionItem,
 } from "@/types/music";
-import { cachedFetch } from "@/lib/utils/cache";
+import { cachedFetch, removeCache } from "@/lib/utils/cache";
 import { searchSuggest } from "@/lib/netease/netease-api";
 import {
   fetchSearchCategories,
@@ -316,6 +316,28 @@ export const musicApi = {
       },
       TTL_LONG
     );
+  },
+
+  async clearPicCache(
+    idOrUrl: string,
+    source: MusicSource,
+    size: number = 800,
+    trackInfo?: MusicTrack | null
+  ): Promise<void> {
+    const picSource = trackInfo?.pendingSourceFrom ?? source;
+    const key = `pic:v3:${picSource}:${idOrUrl}:${size}`;
+    syncPicCache.delete(key);
+    await removeCache(key);
+  },
+
+  async clearLyricCache(
+    id: string,
+    source: MusicSource,
+    trackInfo?: MusicTrack | null
+  ): Promise<void> {
+    const lyricSource = trackInfo?.pendingSourceFrom ?? source;
+    const key = `lyric:v2:${lyricSource}:${id}`;
+    await removeCache(key);
   },
 
   /* ---------------- 搜索建议 ---------------- */

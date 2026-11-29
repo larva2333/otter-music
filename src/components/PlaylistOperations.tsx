@@ -100,9 +100,9 @@ export function PlaylistOperations({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
-          variant="secondary"
+          variant="ghost"
           size="icon"
-          className="size-7"
+          className="size-7 rounded-full bg-primary/10 text-primary hover:bg-primary/20 hover:text-primary"
           title="更多操作"
         >
           <MoreHorizontal className="size-3.5" />

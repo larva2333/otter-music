@@ -69,6 +69,23 @@ describe('HistoryStore', () => {
     });
   });
 
+  describe('reorderHistory', () => {
+    it('整表替换播放历史顺序', () => {
+      const a = createTrack('a', 'A');
+      const b = createTrack('b', 'B');
+      const c = createTrack('c', 'C');
+      useHistoryStore.setState({ history: [a, b, c] });
+
+      useHistoryStore.getState().reorderHistory([c, a, b]);
+
+      expect(useHistoryStore.getState().history.map((t) => t.id)).toEqual([
+        'c',
+        'a',
+        'b',
+      ]);
+    });
+  });
+
   describe('removeFromHistory', () => {
     it('should remove track from history', () => {
       const track = createTrack('1', 'Song 1');

@@ -81,7 +81,11 @@ export function MusicLayout({
         aria-hidden={hidePlayer || undefined}
         className={cn(
           "flex-none z-50 absolute left-0 right-0 will-change-transform",
-          "bottom-[calc(var(--safe-area-bottom)+8px)]",
+          // 统一锚点：tab ↔ 二级页之间只靠 translateY 位移，bottom 绝不跟随
+          // isTab 切换。之前给二级页单设 bottom-4，返回时 bottom 从 16px 跳到
+          // 24px、同时 translateY 在做动画，两个变化叠加就是「上移后再弹一下」。
+          // 二级页隐藏手势条后 safe-area-bottom 会变 0，用 16px 兜底贴边问题。
+          "bottom-[calc(max(var(--safe-area-bottom),16px)+8px)]",
           "transition-transform ease-[cubic-bezier(0.32,0.72,0,1)]",
           hidePlayer && "invisible pointer-events-none",
           // 68px = 原 tab 页位置(72+安全区+4) 减去 二级页位置(安全区+8)

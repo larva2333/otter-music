@@ -94,6 +94,8 @@ interface MusicPlaylistViewProps {
   externalScrollRef?: React.RefObject<HTMLElement | null>;
   /** 增量展示（上滑加载）：首屏只渲染前 N 行，滚动到底部附近再补一批 */
   incrementalBatch?: number;
+  /** 外部自定义排序（播放历史/播放列表等非个人歌单传入），优先于内部歌单排序 */
+  onExternalReorder?: (newOrder: MusicTrack[]) => void;
 }
 
 export function MusicPlaylistView({
@@ -124,6 +126,7 @@ export function MusicPlaylistView({
   dense = true,
   externalScrollRef,
   incrementalBatch,
+  onExternalReorder,
 }: MusicPlaylistViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearchFocused, setIsSearchFocused] = useState(false);
@@ -257,12 +260,10 @@ export function MusicPlaylistView({
 
   return (
     <div
-      ref={scrollContainerRef}
-      data-page-scroll={externalScrollRef ? undefined : ""}
       className={cn(
         "flex flex-col",
-        // 有外层滚动容器时不再自己滚动（高度随内容生长），否则保持原有滚动区
-        externalScrollRef ? "w-full" : "flex-1 min-h-0 overflow-y-auto"
+        // 有外层滚动容器时高度随内容生长；否则固定为不滚动的 flex 容器，由下方列表区独立滚动
+        externalScrollRef ? "w-full" : "flex-1 min-h-0 overflow-hidden"
       )}
     >
       {/* Header：compactHeader 嵌在「歌单」tab 时与「我的喜欢」一致（标题+右上角按钮 + 整宽圆角搜索框） */}
@@ -459,7 +460,15 @@ export function MusicPlaylistView({
       )}
 
       {/* List */}
-      <div className={cn("flex-1 min-h-0", !hideHeader && "bg-background/50")}>
+      <div
+        ref={externalScrollRef ? undefined : scrollContainerRef}
+        data-page-scroll={externalScrollRef ? undefined : ""}
+        className={cn(
+          "flex-1 min-h-0",
+          !externalScrollRef && "overflow-y-auto overscroll-none",
+          !hideHeader && "bg-background/50"
+        )}
+      >
         <MusicTrackList
           dense={dense}
           tracks={filteredTracks}
@@ -479,7 +488,8 @@ export function MusicPlaylistView({
           removeLabel={removeLabel}
           confirmRemove={confirmRemove}
           onReorder={
-            isPersonalPlaylist && !searchQuery ? handleReorder : undefined
+            onExternalReorder ??
+            (isPersonalPlaylist && !searchQuery ? handleReorder : undefined)
           }
           preselectedIds={dedupeSelectedIds}
           showCover={showTrackCover}

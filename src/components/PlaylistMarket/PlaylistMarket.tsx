@@ -567,8 +567,10 @@ export function PlaylistMarket() {
     }
   );
 
-  // 再次点击底部「发现」tab：不再切换顶栏分类；
-  // 有子 tab 的分类由对应 Section 切换页内子 tab，其余分类滚回顶部
+  // 再次点击底部「发现」tab：
+  // - 有子 type 的分类（我的/推荐/排行榜）由对应 Section 循环切页内子 tab；
+  // - 没有子 type 的分类（雷达/歌手/Alist…）循环切到下一个顶栏分类，
+  //   例如雷达 → 歌手，不再停在原地滚顶。
   useTabReclick("search", () => {
     const effective =
       activeCategory === "全部" && marketFilter ? marketFilter : activeCategory;
@@ -579,9 +581,8 @@ export function PlaylistMarket() {
     ) {
       return;
     }
-    paneScrollRefs.current
-      .get(activeCategory)
-      ?.scrollTo({ top: 0, behavior: "smooth" });
+    const next = displayFilters[(activeIndex + 1) % displayFilters.length];
+    if (next) setActiveCategory(next.id);
   });
 
   const handleOpenPlaylist = useCallback(

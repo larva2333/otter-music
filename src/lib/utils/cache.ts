@@ -61,6 +61,17 @@ async function isUnderStoragePressure() {
 }
 
 /** 核心清理：始终删过期；只有在存储压力大时才删旧 */
+/** 删除指定缓存（磁盘 + SWR 内存） */
+export async function removeCache(key: string): Promise<void> {
+  try {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.delete(req(key));
+  } catch (e) {
+    logger.warn("cache", "[Cache] Delete failed", e);
+  }
+  await mutate(key, undefined, false);
+}
+
 export async function cleanupCache() {
   try {
     const cache = await caches.open(CACHE_NAME);

@@ -48,6 +48,20 @@ describe("MusicTabBar", () => {
     });
   };
 
+  it("导航栏高度用 16px 兜底安全区，二级页隐藏手势条后返回不会跳一下", () => {
+    renderBar("/search");
+    const nav = container!.querySelector("nav")!;
+    // 二级页隐藏手势条时 --safe-area-bottom 会变 0；用 max(...,16px) 让
+    // 高度与 padding 恒定，图标才不会在返回 tab 页那一刻上跳 16px。
+    expect(nav.className).toContain(
+      "min-h-[calc(3.5rem+max(var(--safe-area-bottom),16px))]"
+    );
+    expect(nav.className).toContain(
+      "pb-[calc(0.5rem+max(var(--safe-area-bottom),16px))]"
+    );
+    expect(nav.className).not.toContain("pb-[calc(0.5rem+var(--safe-area-bottom))]");
+  });
+
   it("有新版本时点击设置 tab 同步请求打开弹窗，同会话关闭后再次点击不再请求", () => {
     useAppStore.setState({ hasUpdate: true });
     renderBar("/search");

@@ -142,6 +142,8 @@ export interface PlaybackSlice {
   skipToNext: () => void;
   skipToPrevious: () => void;
   removeFromQueue: (trackId: string) => void;
+  /** 多选拖拽排序：整表替换，currentIndex 跟随当前曲目移到新位置 */
+  reorderQueue: (newOrder: MusicTrack[]) => void;
   clearQueue: () => void;
   reshuffle: () => void;
   setCurrentIndex: (index: number, resetTime?: boolean) => void;
@@ -182,6 +184,10 @@ export const createPlaybackSlice: StateCreator<
   setIsLoading: (isLoading) => set({ isLoading }),
   seek: (time) =>
     set({
+      // 同步落针：松手瞬间进度条就要停在落点，不能等 useSeekHandler 的 effect
+      // 异步写回 currentAudioTime —— 否则中间一帧会退回旧时间再跳回来，
+      // 表现为拖动进度条时小球来回跳。
+      currentAudioTime: time,
       seekTargetTime: time,
       seekTimestamp: Date.now(),
       isPlaying: true,
@@ -346,6 +352,24 @@ export const createPlaybackSlice: StateCreator<
           idx < s.currentIndex
             ? s.currentIndex - 1
             : Math.min(s.currentIndex, q.length - 1),
+      };
+    }),
+
+  reorderQueue: (newOrder) =>
+    set((s) => {
+      // 当前曲目在旧队列里的 id：乱序模式下 queue 本身就是打乱后的顺序，
+      // currentIndex 直接指向它；非乱序时 originalQueue 同步保持原顺序。
+      const currentTrack = s.queue[s.currentIndex];
+      const currentIndex = currentTrack
+        ? Math.max(
+            0,
+            newOrder.findIndex((t) => t.id === currentTrack.id)
+          )
+        : 0;
+      return {
+        queue: newOrder,
+        originalQueue: s.isShuffle ? s.originalQueue : newOrder,
+        currentIndex,
       };
     }),
 

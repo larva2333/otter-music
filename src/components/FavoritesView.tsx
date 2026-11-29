@@ -192,7 +192,7 @@ export function FavoritesView({
       <div
         ref={scrollRef}
         data-page-scroll=""
-        className="flex-1 min-h-0 overflow-y-auto scrollbar-hide pb-bottom-stack"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-none scrollbar-hide pb-bottom-stack"
       >
         <MusicTrackList
           tracks={filteredTracks}

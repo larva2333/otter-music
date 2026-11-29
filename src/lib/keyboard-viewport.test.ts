@@ -40,7 +40,8 @@ describe("keyboardLift", () => {
     expect(keyboardLift(800, null, 420)).toBe(380);
   });
 
-  it("counts the pan offset so the bar still lands on the screen bottom", () => {
-    expect(keyboardLift(800, { height: 420, translateY: 96 }, 800)).toBe(284);
+  it("keeps the full lift on pan so the bars stay hidden behind the keyboard", () => {
+    // visualViewport 被 pan 后不能把 lift 减掉，否则播放条/导航栏会从键盘后冒出来
+    expect(keyboardLift(800, { height: 420, translateY: 96 }, 800)).toBe(380);
   });
 });

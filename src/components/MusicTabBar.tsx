@@ -59,7 +59,7 @@ export function MusicTabBar() {
   const activeTab = getActiveTab(location.pathname);
 
   return (
-    <nav className="flex min-h-(--tab-bar-safe-height) items-start justify-around px-2 pt-2 pb-[calc(0.5rem+var(--safe-area-bottom))]">
+    <nav className="flex min-h-[calc(3.5rem+max(var(--safe-area-bottom),16px))] items-start justify-around px-2 pt-2 pb-[calc(0.5rem+max(var(--safe-area-bottom),16px))]">
       {tabs.map((tab) => {
         const isActive = activeTab === tab.id;
         const Icon = tab.icon;

@@ -634,11 +634,9 @@ export function LyricsPanel({
     container.setAttribute("data-page-scroll", "");
 
     return onPageScrollToTop(() => {
-      // 回调在滚动之前触发，这里读到的还是旧位置
-      if (container.scrollTop <= 0) return;
-
       setFollowPaused(true);
       isAutoScrollingRef.current = true;
+      container.scrollTo({ top: 0, behavior: "smooth" });
 
       if (topAnimTimerRef.current) {
         clearTimeout(topAnimTimerRef.current);

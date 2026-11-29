@@ -1,13 +1,13 @@
 {
-  "appId": "com.otterhub.music",
-  "appName": "水獭音乐",
-  "webDir": "dist",
-  "plugins": {
-    "SystemBars": {
-      "insetsHandling": "css"
-    },
-    "Keyboard": {
-      "resizeOnFullScreen": false
-    }
-  }
+	"appId": "com.otterhub.music",
+	"appName": "水獭音乐",
+	"webDir": "dist",
+	"plugins": {
+		"SystemBars": {
+			"insetsHandling": "css"
+		},
+		"Keyboard": {
+			"resizeOnFullScreen": false
+		}
+	}
 }

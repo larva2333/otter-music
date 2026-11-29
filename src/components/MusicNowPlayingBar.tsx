@@ -1,6 +1,8 @@
 "use client";
 
 import { ListVideo, Pause, Play, SkipBack, SkipForward } from "lucide-react";
+import { SpinnerDots } from "@/components/ui/spinner-dots";
+import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { useMusicStore } from "@/store/music-store";
 import { useShallow } from "zustand/react/shallow";
 import { useCoverColors } from "@/hooks/useCoverColors";
@@ -388,6 +390,7 @@ export function MusicNowPlayingBar({
 }: MusicNowPlayingBarProps) {
   const {
     isPlaying,
+    isLoading,
     currentAudioTime,
     duration,
     isShuffle,
@@ -411,6 +414,7 @@ export function MusicNowPlayingBar({
   } = useMusicStore(
     useShallow((state) => ({
       isPlaying: state.isPlaying,
+      isLoading: state.isLoading,
       currentAudioTime: state.currentAudioTime,
       duration: state.duration,
       isShuffle: state.isShuffle,
@@ -433,6 +437,8 @@ export function MusicNowPlayingBar({
       lyricOffset: state.lyricOffset,
     }))
   );
+
+  const showLoading = useDelayedLoading(isLoading);
 
   const [controlsVisible, setControlsVisible] = useState(false);
   const controlsVisibleRef = useRef(controlsVisible);
@@ -1023,7 +1029,7 @@ export function MusicNowPlayingBar({
                 <span
                   data-testid="now-playing-time"
                   className={cn(
-                    "shrink-0 text-xs tabular-nums transition-colors duration-300",
+                    "ml-auto shrink-0 text-xs tabular-nums transition-colors duration-300",
                     lightTint
                       ? "text-foreground/55"
                       : tinted
@@ -1225,17 +1231,33 @@ export function MusicNowPlayingBar({
                     : "pointer-events-none"
                 )}
               >
-                <div
-                  className={cn(
-                    "rounded-full transition-[width,height,transform] duration-150",
-                    progressExpanded ? "h-2.5 w-2.5" : "h-1.5 w-1.5",
-                    isDragging && "scale-125"
-                  )}
-                  style={{
-                    backgroundColor: progressPalette.thumbBg,
-                    boxShadow: progressPalette.thumbShadow,
-                  }}
-                />
+                {showLoading ? (
+                  <div
+                    data-testid="now-playing-progress-loading"
+                    className={cn(
+                      "flex items-center justify-center rounded-full transition-[width,height] duration-150",
+                      progressExpanded ? "h-3 w-3" : "h-2 w-2"
+                    )}
+                    style={{ backgroundColor: progressPalette.thumbBg }}
+                  >
+                    <SpinnerDots
+                      className="h-full w-full"
+                      style={{ color: progressPalette.fillBg }}
+                    />
+                  </div>
+                ) : (
+                  <div
+                    className={cn(
+                      "rounded-full transition-[width,height,transform] duration-150",
+                      progressExpanded ? "h-2.5 w-2.5" : "h-1.5 w-1.5",
+                      isDragging && "scale-125"
+                    )}
+                    style={{
+                      backgroundColor: progressPalette.thumbBg,
+                      boxShadow: progressPalette.thumbShadow,
+                    }}
+                  />
+                )}
               </div>
             </div>
           </div>

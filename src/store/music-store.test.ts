@@ -107,6 +107,39 @@ describe("MusicStore", () => {
     });
   });
 
+  describe("Playback seek", () => {
+    it("拖动落针时同步更新 currentAudioTime，避免小球先退回旧位置再跳回来", () => {
+      useMusicStore.setState({ currentAudioTime: 12, duration: 200 });
+
+      useMusicStore.getState().seek(90);
+
+      const state = useMusicStore.getState();
+      expect(state.currentAudioTime).toBe(90);
+      expect(state.seekTargetTime).toBe(90);
+      expect(state.seekTimestamp).toBeGreaterThan(0);
+      expect(state.isPlaying).toBe(true);
+      expect(state.hasUserGesture).toBe(true);
+    });
+  });
+
+  describe("reorderQueue", () => {
+    it("拖拽重排后 currentIndex 跟随当前曲目移到新位置", () => {
+      const a = createTrack("a", "A");
+      const b = createTrack("b", "B");
+      const c = createTrack("c", "C");
+      useMusicStore.setState({ queue: [a, b, c], currentIndex: 1, isShuffle: false });
+
+      // b 从中间拖到末尾
+      useMusicStore.getState().reorderQueue([a, c, b]);
+
+      const state = useMusicStore.getState();
+      expect(state.queue.map((t) => t.id)).toEqual(["a", "c", "b"]);
+      expect(state.currentIndex).toBe(2);
+      expect(state.queue[state.currentIndex].id).toBe("b");
+      expect(state.originalQueue.map((t) => t.id)).toEqual(["a", "c", "b"]);
+    });
+  });
+
   describe("Favorites", () => {
     it("should add a track to favorites", () => {
       const track = createTrack("1", "Song 1");

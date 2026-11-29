@@ -3,6 +3,8 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { formatMediaTime } from "@/lib/utils/music";
+import { SpinnerDots } from "@/components/ui/spinner-dots";
+import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { useMusicStore } from "@/store/music-store";
 import { useShallow } from "zustand/react/shallow";
 
@@ -16,13 +18,16 @@ export function PlayerProgressBar({
   className,
   showTime = true,
 }: PlayerProgressBarProps) {
-  const { currentTime, duration, seek } = useMusicStore(
+  const { currentTime, duration, seek, isLoading } = useMusicStore(
     useShallow((state) => ({
       currentTime: state.currentAudioTime,
       duration: state.duration,
       seek: state.seek,
+      isLoading: state.isLoading,
     }))
   );
+
+  const showLoading = useDelayedLoading(isLoading);
 
   const barRef = React.useRef<HTMLDivElement>(null);
   const [isDragging, setIsDragging] = React.useState(false);
@@ -102,15 +107,20 @@ export function PlayerProgressBar({
             )}
             style={{ width: `${displayProgress}%` }}
           >
-            {/* 拖拽/悬停时显示的小圆点指示器 */}
+            {/* 拖拽/悬停时显示的小圆点指示器；缓冲中切成转圈 loading */}
             <div
+              data-testid="player-progress-thumb"
               className={cn(
-                "w-3 h-3 bg-white rounded-full shadow-md translate-x-1.5 transition-opacity duration-200",
-                isDragging
-                  ? "opacity-100 scale-110"
-                  : "opacity-0 group-hover:opacity-100"
+                "flex w-3 h-3 items-center justify-center bg-white rounded-full shadow-md translate-x-1.5 transition-opacity duration-200",
+                showLoading
+                  ? "opacity-100"
+                  : isDragging
+                    ? "opacity-100 scale-110"
+                    : "opacity-0 group-hover:opacity-100"
               )}
-            />
+            >
+              {showLoading && <SpinnerDots className="h-full w-full" />}
+            </div>
           </div>
         </div>
       </div>

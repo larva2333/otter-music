@@ -29,21 +29,26 @@ export function keyboardViewportPatch(
 }
 
 /**
- * 底部固定栏（播放胶囊 / 导航栏）要下移多少，才能"钉"在屏幕原位而不是被顶到键盘上方。
+ * 底部固定栏（播放胶囊 / 导航栏）要下移多少，才能一直藏在键盘后面、不被
+ * 上滑 pan 露出来：
  *
- * 两种键盘实现各算一遍：
  * - 壳层被 {@link keyboardViewportPatch} 显式缩小时（Android 15+ 强制 edge-to-edge，
- *   IME 不再 resize 窗口，innerHeight 恒为全屏高），壳底已经落在键盘上沿 → 下移
- *   `壳层可视高度 + 偏移`；
- * - 窗口被 adjustResize 压缩时（Android 14 及以下），壳层高度跟着 dvh 变，壳底同样
- *   落在键盘上沿 → 下移压缩量 `fullHeight - layoutHeight`。
+ *   IME 不再 resize 窗口，innerHeight 恒为全屏高），下移量 = 全屏高 - 壳层可视高；
+ * - 窗口被 adjustResize 压缩时（Android 14 及以下），下移量 = 全屏高 - 压缩后的布局高。
+ *
+ * visualViewport 的 pan 偏移不计入：用户上滑时 WebView 会 pan 可视视口，
+ * 若跟着减掉偏移，底栏补偿归零、就会从键盘后冒出来。
  */
 export function keyboardLift(
   fullHeight: number,
   patch: KeyboardViewportPatch | null,
   layoutHeight: number
 ): number {
-  const base = patch ? patch.height + patch.translateY : layoutHeight;
+  // 不减 patch.translateY（visualViewport 的 pan 偏移）：
+  // 用户聚焦输入框上滑时 WebView 会 pan 整个可视视口，若跟着减掉偏移，
+  // 底栏补偿会归零、播放条和导航栏就从键盘后面"冒"到可视区里了。
+  // 保持足额 lift，让底栏在 pan 后仍藏在键盘后。
+  const base = patch ? patch.height : layoutHeight;
   return Math.max(0, Math.round(fullHeight - base));
 }
 
@@ -115,12 +120,17 @@ export function bindKeyboardViewport(shell: HTMLElement): () => void {
     if (!patch) {
       shell.style.height = "";
       shell.style.transform = "";
+      document.body.style.overflowY = "";
       return;
     }
     shell.style.height = `${patch.height}px`;
     shell.style.transform = patch.translateY
       ? `translateY(${patch.translateY}px)`
       : "";
+    // 键盘弹出时 visualViewport 被压到 571，但 innerHeight/h-dvh 仍是全屏高，
+    // body 里塞着 890 高的壳层 → body 自己变成可滚容器。用户一滑，整个页面
+    // 连播放条和导航栏一起被划上来。锁住 body，只让壳层内部列表滚。
+    document.body.style.overflowY = "hidden";
   };
 
   apply();
@@ -141,6 +151,7 @@ export function bindKeyboardViewport(shell: HTMLElement): () => void {
     window.clearTimeout(animTimer);
     shell.style.height = "";
     shell.style.transform = "";
+    document.body.style.overflowY = "";
     document.documentElement.style.removeProperty("--vv-height");
     document.documentElement.style.removeProperty("--kb-inset");
     document.documentElement.style.removeProperty("--kb-lift");

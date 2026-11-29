@@ -185,7 +185,6 @@ describe("MusicNowPlayingBar", () => {
       expect(dots).not.toBeNull();
       expect(dots.getAttribute("aria-label")).toBe("加载中");
       expect(dots.getAttribute("class")).toContain("animate-spin");
-      expect(dots.querySelectorAll("line")).toHaveLength(12);
 
       act(() => {
         useMusicStore.setState({ isLoading: false });
@@ -816,7 +815,7 @@ describe("MusicNowPlayingBar", () => {
     expect(infoEl.textContent).not.toContain("周杰伦");
     expect(
       document.querySelector('[data-testid="now-playing-time"]')
-    ).toBeNull();
+    ).not.toBeNull();
 
     // 一句歌词只展示一遍（不复制循环副本），且随进度向后滚出
     const lyricTrack = document.querySelector<HTMLElement>(

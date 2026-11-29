@@ -573,20 +573,15 @@ export function LyricsPanel({
     const container = viewportRef.current;
     const el = lineRefs.current[activeIndex];
 
-    if (
-      activeIndex < 0 ||
-      !container ||
-      !el ||
-      container.clientHeight <= 0 ||
-      el.clientHeight <= 0
-    )
-      return;
+    if (activeIndex < 0 || !container || !el) return;
 
     const offset =
       el.offsetTop - container.clientHeight / 2 + el.clientHeight / 2;
 
     if (!hasInitialPositionedRef.current) {
-      hasInitialPositionedRef.current = true;
+      if (container.clientHeight > 0 && el.clientHeight > 0) {
+        hasInitialPositionedRef.current = true;
+      }
       isAutoScrollingRef.current = true;
       container.scrollTo({
         top: offset,

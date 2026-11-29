@@ -1252,6 +1252,8 @@ export function MusicNowPlayingBar({
                     }}
                   >
                     <span
+                      role="status"
+                      aria-label="加载中"
                       className="h-2 w-2 animate-spin rounded-full border-[1.5px] border-t-transparent"
                       style={{
                         borderColor: getContrastIconColor(progressPalette.thumbBg),

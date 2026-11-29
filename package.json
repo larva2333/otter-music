@@ -1,7 +1,7 @@
 {
   "name": "otter-music",
   "private": true,
-  "version": "2.7.28",
+  "version": "2.7.29",
   "type": "module",
   "workspaces": [
     "shared",

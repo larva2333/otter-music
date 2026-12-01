@@ -25,6 +25,7 @@ import {
   Bell,
   Music4,
   ChevronDown,
+  Disc3,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Switch } from "./ui/switch";
@@ -49,6 +50,8 @@ import { usePagerSwipe } from "@/hooks/use-pager-swipe";
 import { useRootTabSwipe } from "@/hooks/use-root-tab-swipe";
 import { useIsRootTabActive } from "@/hooks/use-root-pager";
 import { useTabReclick } from "@/hooks/use-tab-reclick";
+import { usePullToRefresh } from "@/hooks/use-pull-to-refresh";
+import { PullRefreshIndicator } from "./PullRefreshIndicator";
 
 interface SettingsPageProps {
   onBack?: () => void;
@@ -103,6 +106,11 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
   const pageRef = useRef<HTMLDivElement>(null);
   const isPageActive = useIsRootTabActive("settings");
 
+  const { status: pullStatus, indicatorRef } = usePullToRefresh(scrollRef, {
+    enabled: isPageActive,
+    onRefresh: () => useAppStore.getState().checkUpdate(false),
+  });
+
   // 设置是链尾：右滑联动根轨道回歌单最后一个 type，左滑无下一页不跟手。
   usePagerSwipe(
     { viewportRef: pageRef, stageRef: pageRef },
@@ -146,6 +154,8 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
     setEnableUpdateNotify,
     allowSimultaneousPlayback,
     setAllowSimultaneousPlayback,
+    nowPlayingCoverAction,
+    setNowPlayingCoverAction,
   } = useAppStore();
   const {
     volume,
@@ -182,8 +192,15 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
       <div
         ref={scrollRef}
         data-page-scroll=""
-        className="flex-1 p-4 pb-bottom-stack overflow-y-auto [overflow-anchor:none]"
+        className="flex-1 min-h-0 p-4 pb-bottom-stack overflow-y-auto overscroll-none [overflow-anchor:none]"
       >
+        <PullRefreshIndicator
+          indicatorRef={indicatorRef}
+          status={pullStatus}
+          pullText="下拉检查更新"
+          releaseText="释放检查更新"
+          refreshingText="正在检查更新..."
+        />
         <SettingsSection title="常用设置">
           <AggregatedSourceSelect />
           <SettingItem
@@ -260,6 +277,35 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
                 checked={lightThemeLightBackground}
                 onCheckedChange={setLightThemeLightBackground}
               />
+            }
+          />
+          <SettingItem
+            icon={Disc3}
+            title="播放条封面点击"
+            subtitle="点击底部播放条左侧专辑封面时的操作"
+            action={
+              <div className="flex rounded-lg bg-muted p-0.5 shrink-0">
+                {(
+                  [
+                    { value: "toggle-play", label: "播放/暂停" },
+                    { value: "open-player", label: "进入播放器" },
+                  ] as const
+                ).map(({ value, label }) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setNowPlayingCoverAction(value)}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 text-xs transition-all",
+                      nowPlayingCoverAction === value
+                        ? "bg-background text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
             }
           />
           <FullScreenPlayerSetting />

@@ -115,8 +115,8 @@ export function ArtistAlbumList({
 
   if (loading && albums.length === 0) {
     return (
-      <div className="grid grid-cols-3 gap-x-3 gap-y-5 px-0 pb-6">
-        {Array.from({ length: 6 }).map((_, i) => (
+      <div className="grid grid-cols-4 gap-x-2.5 gap-y-5 px-0 pb-6">
+        {Array.from({ length: 8 }).map((_, i) => (
           <div key={i} className="flex flex-col gap-2">
             <div className="w-full aspect-square rounded-xl bg-secondary animate-pulse" />
             <div className="h-3 w-4/5 rounded bg-secondary animate-pulse" />
@@ -158,13 +158,13 @@ export function ArtistAlbumList({
 
   return (
     <div className="pb-6">
-      <div className="grid grid-cols-3 gap-x-3 gap-y-5">
+      <div className="grid grid-cols-4 gap-x-2.5 gap-y-5">
         {visibleAlbums.map((album) => (
           <button
             key={album.id}
             type="button"
             onClick={() => handleAlbumClick(album)}
-            className="group flex flex-col gap-2 text-left min-w-0"
+            className="group flex flex-col gap-1.5 text-left min-w-0"
           >
             <div className="relative w-full aspect-square overflow-hidden rounded-xl bg-secondary shadow-sm ring-1 ring-black/5 group-active:scale-95 transition-transform">
               <MusicCover
@@ -174,7 +174,7 @@ export function ArtistAlbumList({
               />
             </div>
             <div className="min-w-0">
-              <p className="text-sm text-foreground line-clamp-2 leading-tight">
+              <p className="text-xs text-foreground line-clamp-2 leading-tight">
                 {album.name}
               </p>
               <p className="mt-0.5 text-2xs text-muted-foreground/60">

@@ -54,8 +54,9 @@ export const CommonDetailHeader = memo(function CommonDetailHeader({
   const [isSearchFocused, setIsSearchFocused] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  // 搜索框聚焦时，返回键＝清空内容并收起键盘（一步到位），不退出详情页
+  // 搜索框聚焦且有输入内容时，返回键＝清空内容并收起键盘；若为空则不拦截，直接返回上一页
   useSearchBackClear({
+    enabled: searchQuery.length > 0,
     focused: isSearchFocused,
     value: searchQuery,
     onClear: () => onSearchChange?.(""),

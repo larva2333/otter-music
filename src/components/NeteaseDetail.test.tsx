@@ -32,8 +32,18 @@ vi.mock("@/lib/netease/netease-api", () => ({
   getArtist: vi.fn(),
   getAlbum: vi.fn(),
   getArtistSongs: vi.fn(),
+  getArtistAlbums: vi.fn().mockResolvedValue({ hotAlbums: [], more: false }),
   getAlbumDynamicDetail: vi.fn().mockResolvedValue(null),
-  convertSongToMusicTrack: vi.fn(),
+  convertSongToMusicTrack: vi.fn((s: { id: number; name: string }) => ({
+    id: String(s.id),
+    name: s.name,
+    artist: ["周杰伦"],
+    album: "",
+    pic_id: "",
+    url_id: "",
+    lyric_id: "",
+    source: "netease",
+  })),
   toggleSubAlbum: vi.fn(),
 }));
 
@@ -145,5 +155,81 @@ describe("NeteaseDetail 专辑回退", () => {
       await new Promise((resolve) => setTimeout(resolve, 60));
     });
     expect(resolveQqAlbumMid).not.toHaveBeenCalled();
+  });
+});
+
+describe("NeteaseDetail 歌手专辑视图保持", () => {
+  let root: Root | undefined;
+  let container: HTMLDivElement | undefined;
+
+  beforeEach(() => {
+    (
+      globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    if (root) act(() => root?.unmount());
+    container?.remove();
+    root = undefined;
+    container = undefined;
+  });
+
+  it("带 ?view=albums 进入歌手页（从专辑返回场景）时直接展示四列专辑列表而非歌曲列表", async () => {
+    const { getArtist, getArtistAlbums } =
+      await import("@/lib/netease/netease-api");
+    vi.mocked(getArtist).mockResolvedValue({
+      artist: {
+        id: 6452,
+        name: "周杰伦",
+        picUrl: "https://example.com/jay.jpg",
+        briefDesc: "",
+        musicSize: 100,
+        albumSize: 20,
+      },
+      hotSongs: [{ id: 1, name: "晴天" }],
+    } as never);
+    vi.mocked(getArtistAlbums).mockResolvedValue({
+      hotAlbums: [
+        {
+          id: 101,
+          name: "叶惠美",
+          picUrl: "https://example.com/yhm.jpg",
+          publishTime: 1059667200000,
+        },
+      ],
+      more: false,
+    } as never);
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(
+        <MemoryRouter initialEntries={["/netease-artist/6452?view=albums"]}>
+          <Routes>
+            <Route
+              path="/netease-artist/:id"
+              element={
+                <NeteaseDetail
+                  id="6452"
+                  type="artist"
+                  onBack={vi.fn()}
+                  onPlay={vi.fn()}
+                />
+              }
+            />
+          </Routes>
+        </MemoryRouter>
+      );
+    });
+
+    await waitFor(() => {
+      expect(container!.textContent).toContain("叶惠美");
+      expect(container!.querySelector(".grid-cols-4")).not.toBeNull();
+      expect(container!.querySelector('[data-testid="track-list"]')).toBeNull();
+    });
   });
 });

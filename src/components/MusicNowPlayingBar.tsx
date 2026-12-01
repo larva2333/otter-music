@@ -3,6 +3,7 @@
 import { ListVideo, Pause, Play, SkipBack, SkipForward } from "lucide-react";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { useMusicStore } from "@/store/music-store";
+import { useAppStore } from "@/store/app-store";
 import { useShallow } from "zustand/react/shallow";
 import { useCoverColors } from "@/hooks/useCoverColors";
 import { cn } from "@/lib/utils";
@@ -556,6 +557,16 @@ export function MusicNowPlayingBar({
   const lastTouchTimeRef = useRef(0);
   const tapHandledAtRef = useRef(0);
   const swipeResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const nowPlayingCoverAction = useAppStore((s) => s.nowPlayingCoverAction);
+  const handleCoverTap = useCallback(() => {
+    if (useAppStore.getState().nowPlayingCoverAction === "open-player") {
+      onOpenFullScreen?.();
+      return;
+    }
+    if (!isPlayingRef.current) setControlsVisible(false);
+    togglePlay();
+  }, [onOpenFullScreen, togglePlay]);
+
   const isPlayingRef = useRef(isPlaying);
   useEffect(() => {
     isPlayingRef.current = isPlaying;
@@ -661,29 +672,34 @@ export function MusicNowPlayingBar({
     progress: 0,
   });
 
-  // timeupdate 每 1000ms 节流推送一次：正常递增时切 1000ms 线性过渡衔接；拖动或切歌则即刻响应
+  // timeupdate 每 1000ms 节流推送一次：正常递增时切 1000ms 线性过渡衔接；拖动、切歌或归零则即刻响应。
+  // 直接在 render 阶段计算并写入 JSX style，确保 transitionDuration 与 transform 在同一次 DOM 提交中生效，
+  // 避免 WebView 在 useLayoutEffect 之前沿用旧的 1000ms 过渡导致缓慢归零。
+  const prevProgressSnap = prevProgressSnapRef.current;
+  const isTrackChanged = prevProgressSnap.trackId !== currentTrack?.id;
+  const isProgressReset =
+    progress < prevProgressSnap.progress || progress === 0;
+  const smoothProgress =
+    !isDragging &&
+    isPlaying &&
+    !isTrackChanged &&
+    !isProgressReset &&
+    progress > prevProgressSnap.progress &&
+    progress - prevProgressSnap.progress <= 5;
+  const progressDur =
+    isDragging || isTrackChanged || isProgressReset
+      ? "0ms"
+      : smoothProgress
+        ? "1000ms"
+        : "200ms";
+  const progressTiming = smoothProgress ? "linear" : "ease-out";
+
   useLayoutEffect(() => {
-    const prev = prevProgressSnapRef.current;
-    const smooth =
-      !isDragging &&
-      isPlaying &&
-      prev.trackId === currentTrack?.id &&
-      progress >= prev.progress &&
-      progress - prev.progress <= 5;
-    const dur = isDragging ? "0ms" : smooth ? "1000ms" : "200ms";
-    const timing = smooth ? "linear" : "ease-out";
-
-    for (const el of [progressFillRef.current, progressThumbRef.current]) {
-      if (!el) continue;
-      el.style.transitionDuration = dur;
-      el.style.transitionTimingFunction = timing;
-    }
-
     prevProgressSnapRef.current = {
       trackId: currentTrack?.id,
       progress,
     };
-  }, [currentTrack?.id, isDragging, isPlaying, progress]);
+  }, [currentTrack?.id, progress]);
 
   useEffect(() => {
     return () => {
@@ -818,8 +834,7 @@ export function MusicNowPlayingBar({
           const targetEl = startTarget instanceof Element ? startTarget : null;
           if (targetEl?.closest('[data-testid="now-playing-cover-toggle"]')) {
             tapHandledAtRef.current = Date.now();
-            if (!isPlayingRef.current) setControlsVisible(false);
-            togglePlay();
+            handleCoverTap();
           } else if (
             !targetEl?.closest(
               "button, a, input, [data-queue-drawer-zone], [data-now-playing-progress-thumb]"
@@ -844,7 +859,7 @@ export function MusicNowPlayingBar({
       safeDuration,
       scheduleAutoHide,
       seek,
-      togglePlay,
+      handleCoverTap,
       updateProgressByDelta,
     ]
   );
@@ -964,17 +979,22 @@ export function MusicNowPlayingBar({
         )}
         style={barStyle}
       >
-        {/* 左侧封面 / 唱片：单击切换播放或暂停；p-2 -m-2 扩大触控热区而不改变视觉尺寸 */}
+        {/* 左侧封面 / 唱片：单击按设置执行播放/暂停或进入播放器；p-2 -m-2 扩大触控热区而不改变视觉尺寸 */}
         <button
           type="button"
           data-testid="now-playing-cover-toggle"
           onClick={(e) => {
             e.stopPropagation();
             if (Date.now() - tapHandledAtRef.current < 450) return;
-            if (!isPlaying) setControlsVisible(false);
-            togglePlay();
+            handleCoverTap();
           }}
-          aria-label={isPlaying ? "暂停播放" : "开始播放"}
+          aria-label={
+            nowPlayingCoverAction === "open-player"
+              ? "打开播放器"
+              : isPlaying
+                ? "暂停播放"
+                : "开始播放"
+          }
           className="relative z-10 shrink-0 p-2 -m-2 flex items-center justify-center focus:outline-none cursor-pointer"
         >
           <div
@@ -1246,6 +1266,9 @@ export function MusicNowPlayingBar({
                 style={{
                   backgroundColor: progressPalette.fillBg,
                   transform: `scaleX(${progress / 100})`,
+                  transitionProperty: "transform, opacity",
+                  transitionDuration: `${progressDur}, 150ms`,
+                  transitionTimingFunction: `${progressTiming}, ease`,
                 }}
               />
               {showLoading && (
@@ -1269,7 +1292,12 @@ export function MusicNowPlayingBar({
               ref={progressThumbRef}
               aria-hidden
               className="pointer-events-none absolute inset-0 will-change-transform"
-              style={{ transform: `translateX(${progress}%)` }}
+              style={{
+                transform: `translateX(${progress}%)`,
+                transitionProperty: "transform",
+                transitionDuration: progressDur,
+                transitionTimingFunction: progressTiming,
+              }}
             >
               <div
                 data-testid="now-playing-progress-thumb"

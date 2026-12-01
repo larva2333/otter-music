@@ -53,7 +53,7 @@ export function SettingItem({
       )}
     >
       <div className="flex items-center justify-between min-h-7">
-        <div className="flex items-center gap-3 flex-1 overflow-hidden">
+        <div className="flex items-center gap-3 flex-1 min-w-0">
           <div className="h-9 w-9 rounded-lg bg-primary/10 flex items-center justify-center shrink-0 flex-[0_0_36px] min-w-9 min-h-9">
             <div className="h-4 w-4 shrink-0 flex-[0_0_16px] min-w-4 min-h-4">
               <Icon size={16} className="h-full w-full text-primary" />
@@ -72,7 +72,7 @@ export function SettingItem({
               )}
             </div>
             {subtitle && (
-              <div className="text-xs text-muted-foreground mt-0.5 truncate">
+              <div className="text-xs text-muted-foreground mt-0.5 leading-snug break-words">
                 {subtitle}
               </div>
             )}

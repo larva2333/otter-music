@@ -20,7 +20,7 @@ export function PageHeader({
   return (
     <div
       data-tap-top=""
-      className="flex items-center justify-between px-4 pb-1 pt-2 border-b bg-background/80 backdrop-blur-sm sticky top-0 z-10"
+      className="shrink-0 flex items-center justify-between px-4 pb-1 pt-2 border-b bg-background/80 backdrop-blur-sm sticky top-0 z-10"
     >
       <div className="flex items-center gap-2 flex-1 min-w-0">
         {showBack && (

@@ -19,6 +19,9 @@ const UPDATE_TOAST_DURATION = 4000;
 /** 兜底关闭定时器（触摸设备上 Toaster 的 pause 状态可能卡住） */
 let updateToastTimer: ReturnType<typeof setTimeout> | null = null;
 
+/** 播放条左侧专辑封面的点击行为 */
+export type NowPlayingCoverAction = "toggle-play" | "open-player";
+
 interface AppState {
   currentVersion: string;
   lastCheckTime: number;
@@ -33,6 +36,8 @@ interface AppState {
   enableUpdateNotify: boolean;
   /** 是否与其他应用同时播放(被其他应用抢占音频焦点时不暂停) */
   allowSimultaneousPlayback: boolean;
+  /** 播放条左侧封面点击行为：播放/暂停 或 进入播放器 */
+  nowPlayingCoverAction: NowPlayingCoverAction;
 }
 
 interface AppActions {
@@ -45,6 +50,7 @@ interface AppActions {
   resetCheckTime: () => void;
   setEnableUpdateNotify: (enableUpdateNotify: boolean) => void;
   setAllowSimultaneousPlayback: (allowSimultaneousPlayback: boolean) => void;
+  setNowPlayingCoverAction: (action: NowPlayingCoverAction) => void;
 }
 
 const initialState: AppState = {
@@ -57,6 +63,7 @@ const initialState: AppState = {
   updateDialogAutoShown: false,
   enableUpdateNotify: true,
   allowSimultaneousPlayback: false,
+  nowPlayingCoverAction: "toggle-play",
 };
 
 /* =========================
@@ -247,6 +254,9 @@ export const useAppStore = create<AppState & AppActions>()(
 
       setAllowSimultaneousPlayback: (allowSimultaneousPlayback) =>
         set({ allowSimultaneousPlayback }),
+
+      setNowPlayingCoverAction: (nowPlayingCoverAction) =>
+        set({ nowPlayingCoverAction }),
     }),
     {
       name: storeKey.AppStore,
@@ -258,6 +268,7 @@ export const useAppStore = create<AppState & AppActions>()(
         hasUpdate: state.hasUpdate,
         enableUpdateNotify: state.enableUpdateNotify,
         allowSimultaneousPlayback: state.allowSimultaneousPlayback,
+        nowPlayingCoverAction: state.nowPlayingCoverAction,
       }),
     }
   )

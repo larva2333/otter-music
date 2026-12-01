@@ -937,4 +937,76 @@ describe("MusicNowPlayingBar", () => {
     });
     expect(togglePlaySpy).toHaveBeenCalledTimes(1);
   });
+
+  it("切歌或进度归零时，进度条与圆球立即归零（transitionDuration 为 0ms）", () => {
+    useMusicStore.setState({
+      isPlaying: true,
+      currentAudioTime: 50,
+      duration: 100,
+    });
+    renderBar();
+
+    const fill = document.querySelector<HTMLElement>(
+      '[data-testid="now-playing-progress"]'
+    )!;
+    const thumbWrapper = document.querySelector<HTMLElement>(
+      '[data-testid="now-playing-progress-thumb"]'
+    )!.parentElement!;
+
+    // 正常递增 1 秒：1000ms 线性衔接
+    act(() => {
+      useMusicStore.setState({ currentAudioTime: 51 });
+    });
+    expect(fill.style.transitionDuration).toBe("1000ms, 150ms");
+    expect(thumbWrapper.style.transitionDuration).toBe("1000ms");
+
+    // 切歌并归零：立即归零，不产生过渡动画
+    act(() => {
+      useMusicStore.setState({
+        currentAudioTime: 0,
+        queue: [
+          {
+            id: "song-2",
+            name: "七里香",
+            artist: ["周杰伦"],
+            album: "七里香",
+            pic_id: "",
+            url_id: "",
+            lyric_id: "",
+            source: "netease",
+          },
+        ],
+        currentIndex: 0,
+      });
+    });
+    expect(fill.style.transitionDuration).toBe("0ms, 150ms");
+    expect(thumbWrapper.style.transitionDuration).toBe("0ms");
+  });
+
+  it("播放条封面点击行为设为进入播放器时，点击左侧封面打开播放器而不切换播放状态", async () => {
+    const { useAppStore } = await import("@/store/app-store");
+    const prevAction = useAppStore.getState().nowPlayingCoverAction;
+    useAppStore.setState({ nowPlayingCoverAction: "open-player" });
+
+    try {
+      const togglePlaySpy = vi.fn();
+      const onOpenFullScreen = vi.fn();
+      useMusicStore.setState({ togglePlay: togglePlaySpy });
+      renderBar(onOpenFullScreen);
+
+      const coverBtn = document.querySelector<HTMLButtonElement>(
+        '[data-testid="now-playing-cover-toggle"]'
+      )!;
+      expect(coverBtn.getAttribute("aria-label")).toBe("打开播放器");
+
+      act(() => {
+        coverBtn.click();
+      });
+
+      expect(onOpenFullScreen).toHaveBeenCalledTimes(1);
+      expect(togglePlaySpy).not.toHaveBeenCalled();
+    } finally {
+      useAppStore.setState({ nowPlayingCoverAction: prevAction });
+    }
+  });
 });

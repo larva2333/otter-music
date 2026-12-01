@@ -17,14 +17,16 @@ export function PlayerProgressBar({
   className,
   showTime = true,
 }: PlayerProgressBarProps) {
-  const { currentTime, duration, seek, isLoading } = useMusicStore(
-    useShallow((state) => ({
-      currentTime: state.currentAudioTime,
-      duration: state.duration,
-      seek: state.seek,
-      isLoading: state.isLoading,
-    }))
-  );
+  const { currentTime, duration, seek, isLoading, currentTrackId } =
+    useMusicStore(
+      useShallow((state) => ({
+        currentTime: state.currentAudioTime,
+        duration: state.duration,
+        seek: state.seek,
+        isLoading: state.isLoading,
+        currentTrackId: state.queue[state.currentIndex]?.id,
+      }))
+    );
 
   const showLoading = useDelayedLoading(isLoading);
 
@@ -36,6 +38,29 @@ export function PlayerProgressBar({
   const currentProgress = duration ? (currentTime / duration) * 100 : 0;
   const dragProgress = duration ? (dragTime / duration) * 100 : 0;
   const displayProgress = isDragging ? dragProgress : currentProgress;
+
+  const [prevSnap, setPrevSnap] = React.useState<{
+    trackId?: string;
+    progress: number;
+  }>({
+    trackId: currentTrackId,
+    progress: displayProgress,
+  });
+  const disableTransition =
+    isDragging ||
+    prevSnap.trackId !== currentTrackId ||
+    displayProgress < prevSnap.progress ||
+    displayProgress === 0;
+
+  if (
+    prevSnap.trackId !== currentTrackId ||
+    prevSnap.progress !== displayProgress
+  ) {
+    setPrevSnap({
+      trackId: currentTrackId,
+      progress: displayProgress,
+    });
+  }
 
   const getPercent = (clientX: number) => {
     if (!barRef.current) return 0;
@@ -113,7 +138,7 @@ export function PlayerProgressBar({
             className={cn(
               "absolute inset-y-0 left-0 rounded-full flex items-center justify-end player-progress-glow",
               showLoading ? "bg-white/25" : "bg-white",
-              !isDragging && "transition-all"
+              !disableTransition && "transition-all"
             )}
             style={{ width: `${displayProgress}%` }}
           >

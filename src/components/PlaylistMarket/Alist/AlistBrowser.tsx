@@ -614,7 +614,10 @@ export function AlistBrowser({
       </div>
 
       {/* 目录列表 */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto pb-bottom-stack">
+      <div
+        ref={scrollRef}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-none pb-bottom-stack"
+      >
         {renderContent()}
       </div>
     </PageLayout>

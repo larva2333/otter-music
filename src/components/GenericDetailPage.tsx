@@ -72,7 +72,7 @@ export function GenericDetailPage({
       <div
         ref={scrollRef}
         data-page-scroll=""
-        className="h-full overflow-y-auto custom-scrollbar"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-none custom-scrollbar"
       >
         <div className="pb-bottom-stack">
           {detail && (

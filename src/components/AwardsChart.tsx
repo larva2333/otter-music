@@ -332,7 +332,7 @@ export function AwardsChart({ awardId, year }: AwardsChartProps) {
           </button>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto custom-scrollbar pb-bottom-stack">
+        <div className="flex-1 min-h-0 overflow-y-auto overscroll-none custom-scrollbar pb-bottom-stack">
           {/* 品牌色 Hero：奖项气质横幅 */}
           <div
             className="relative overflow-hidden"

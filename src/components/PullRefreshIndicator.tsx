@@ -11,10 +11,16 @@ export function PullRefreshIndicator({
   indicatorRef,
   status,
   className,
+  pullText = "下拉刷新",
+  releaseText = "释放刷新",
+  refreshingText = "刷新中...",
 }: {
   indicatorRef: RefObject<HTMLDivElement | null>;
   status: PullStatus;
   className?: string;
+  pullText?: string;
+  releaseText?: string;
+  refreshingText?: string;
 }) {
   return (
     <div
@@ -38,10 +44,10 @@ export function PullRefreshIndicator({
           />
         )}
         {status === "refreshing"
-          ? "刷新中..."
+          ? refreshingText
           : status === "release"
-            ? "释放刷新"
-            : "下拉刷新"}
+            ? releaseText
+            : pullText}
       </div>
     </div>
   );

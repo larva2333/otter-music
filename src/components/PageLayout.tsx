@@ -33,7 +33,10 @@ export const PageLayout = forwardRef<HTMLDivElement, PageLayoutProps>(
     };
 
     return (
-      <div ref={ref} className={cn("flex flex-col h-full", className)}>
+      <div
+        ref={ref}
+        className={cn("flex flex-col h-full overflow-hidden", className)}
+      >
         <PageHeader
           title={title}
           onBack={handleBack}

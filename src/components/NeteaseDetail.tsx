@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef, useMemo } from "react";
 import { filterTracks } from "@/lib/utils/filter-tracks";
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { MusicTrackList } from "@/components/MusicTrackList";
 import {
   GenericDetailPage,
@@ -20,7 +20,6 @@ import {
   MoreVertical,
   Import,
   SquareArrowOutUpRight,
-  Album,
   Bookmark,
   ListMusic,
   Play,
@@ -39,16 +38,12 @@ import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { useMusicStore } from "@/store/music-store";
 import { useNeteaseStore } from "@/store/netease-store";
 import { SongDetail } from "@/lib/netease/netease-raw-types";
-import { ArtistAlbumSheet } from "@/components/ArtistAlbumSheet";
 import { ArtistAlbumList } from "@/components/ArtistAlbumList";
-import type { ArtistAlbumSheetNavigationState } from "@/lib/navigation/netease-detail-navigation";
-import { useArtistAlbumSheet } from "@/hooks/useArtistAlbumSheet";
 import { useMarketSession } from "@/store/session/market-session";
 import { logger } from "@/lib/logger";
 import { useDetailPage } from "@/hooks/useDetailPage";
 import { resolveQqAlbumMid } from "@/lib/qqmusic/qqmusic-api";
 import { useImportPlaylist } from "@/hooks/useImportPlaylist";
-import { useExitLayer } from "@/hooks/useExitLayer";
 import { t2s } from "@/lib/utils/t2s";
 
 interface NeteaseDetailProps {
@@ -83,36 +78,27 @@ export function NeteaseDetail({
 }: NeteaseDetailProps) {
   const navigate = useNavigate();
   const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
   const scrollRef = useRef<HTMLDivElement>(null);
   const [offset, setOffset] = useState(0);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  /** 歌手详情视图：热门歌曲 / 专辑（默认热门歌曲） */
-  const [artistView, setArtistView] = useState<"songs" | "albums">("songs");
+  /** 歌手详情视图：热门歌曲 / 专辑（同步到 URL 查询参数，从专辑页返回时保持视图） */
+  const artistView: "songs" | "albums" =
+    type === "artist" && searchParams.get("view") === "albums"
+      ? "albums"
+      : "songs";
 
   const importPlaylist = useImportPlaylist();
   const isShuffle = useMusicStore((state) => state.isShuffle);
   const { cookie } = useNeteaseStore();
   const { toggleAlbumInSession } = useMarketSession();
   const navigationState =
-    (location.state as ArtistAlbumSheetNavigationState | null | undefined) ??
-    null;
-  const { push: pushExitLayer, pop: popExitLayer } = useExitLayer();
-
-  const {
-    isOpen: isAlbumSheetOpen,
-    setIsOpen: setIsAlbumSheetOpen,
-    handleBack,
-  } = useArtistAlbumSheet({
-    id,
-    type,
-    navigationState,
-    pathname: location.pathname,
-    navigate,
-    pushExitLayer,
-    popExitLayer,
-  });
+    (location.state as
+      | { albumFallback?: { name: string; artist?: string } }
+      | null
+      | undefined) ?? null;
 
   const { loading, error, detail, tracks, setDetail, setTracks, retry } =
     useDetailPage<UnifiedDetail>(
@@ -179,14 +165,21 @@ export function NeteaseDetail({
     }
   }, [type, detail, tracks]);
 
-  // 换歌手时视图回到「热门歌曲」
-  useEffect(() => {
-    setArtistView("songs");
-  }, [id]);
-
   /** 歌手页主按钮：热门歌曲 ⇄ 查看专辑 */
   const toggleArtistView = () => {
-    setArtistView((prev) => (prev === "songs" ? "albums" : "songs"));
+    const nextView = artistView === "songs" ? "albums" : "songs";
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        if (nextView === "albums") {
+          next.set("view", "albums");
+        } else {
+          next.delete("view");
+        }
+        return next;
+      },
+      { replace: true }
+    );
     scrollRef.current?.scrollTo({ top: 0 });
   };
 
@@ -218,9 +211,7 @@ export function NeteaseDetail({
       .catch(() => setQqFallbacking(false));
   }, [error, type, albumFallback, navigate]);
 
-  const onHeaderBack = () => {
-    handleBack(onBack);
-  };
+  const onHeaderBack = onBack;
 
   const handleShare = async () => {
     if (!detail || !id) return;
@@ -339,16 +330,6 @@ export function NeteaseDetail({
 
   const action = (
     <div className="flex items-center">
-      {type === "artist" && (
-        <Button
-          variant="ghost"
-          size="icon"
-          className="text-muted-foreground hover:text-foreground"
-          onClick={() => setIsAlbumSheetOpen(true)}
-        >
-          <Album className="w-5 h-5" />
-        </Button>
-      )}
       {cookie && type === "album" && (
         <Button
           variant="ghost"
@@ -448,13 +429,6 @@ export function NeteaseDetail({
           />
         </div>
       )}
-      <ArtistAlbumSheet
-        artistId={id}
-        isOpen={isAlbumSheetOpen}
-        onOpenChange={setIsAlbumSheetOpen}
-        artistName={detail?.name}
-        albumCount={detail?.albumCount}
-      />
     </GenericDetailPage>
   );
 }

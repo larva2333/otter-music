@@ -116,7 +116,7 @@ describe("MusicNowPlayingBar", () => {
       'button[aria-label="上一首"]'
     )!;
     const playBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="播放"]'
+      'button[aria-label="播放"], button[aria-label="暂停"]'
     )!;
     const nextBtn = document.querySelector<HTMLButtonElement>(
       'button[aria-label="下一首"]'
@@ -131,7 +131,8 @@ describe("MusicNowPlayingBar", () => {
     expect(nextBtn.disabled).toBe(!visible);
   };
 
-  it("默认淡出切歌与播放暂停按钮，展示歌曲信息、音源后时间及整个播放条进度比例", () => {
+  it("播放中默认淡出切歌与播放暂停按钮，展示歌曲信息、音源后时间及整个播放条进度比例", () => {
+    useMusicStore.setState({ isPlaying: true });
     renderBar();
 
     expect(document.body.textContent).toContain("晴天");
@@ -151,7 +152,7 @@ describe("MusicNowPlayingBar", () => {
       )?.style.transform
     ).toBe("scaleX(0.1)");
     expect(
-      document.querySelector('button[aria-label="打开播放页"]')
+      document.querySelector('[data-testid="now-playing-cover-toggle"]')
     ).not.toBeNull();
     expect(
       document.querySelector('button[aria-label="播放列表"]')
@@ -160,7 +161,29 @@ describe("MusicNowPlayingBar", () => {
     expectControlsVisible(false);
   });
 
-  it("缓冲中把进度小球替换成转圈 loading", () => {
+  it("暂停时切歌按钮与播放按钮常驻，不随 3 秒超时或外部点击收起", () => {
+    vi.useFakeTimers();
+    try {
+      renderBar();
+      expectControlsVisible(true);
+
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expectControlsVisible(true);
+
+      act(() => {
+        document.body.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true })
+        );
+      });
+      expectControlsVisible(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("缓冲中进度条显示抖音风格中心扩散 loading", () => {
     vi.useFakeTimers();
     try {
       renderBar();
@@ -177,14 +200,15 @@ describe("MusicNowPlayingBar", () => {
       ).toBeNull();
 
       act(() => vi.advanceTimersByTime(1));
-      const spinner = document.querySelector<HTMLElement>(
+      const loadingBar = document.querySelector<HTMLElement>(
         '[data-testid="now-playing-progress-loading"]'
       )!;
-      expect(spinner).not.toBeNull();
-      const dots = spinner.querySelector<HTMLElement>('[role="status"]')!;
-      expect(dots).not.toBeNull();
-      expect(dots.getAttribute("aria-label")).toBe("加载中");
-      expect(dots.getAttribute("class")).toContain("animate-spin");
+      expect(loadingBar).not.toBeNull();
+      expect(loadingBar.getAttribute("role")).toBe("status");
+      expect(loadingBar.getAttribute("aria-label")).toBe("加载中");
+      expect(loadingBar.getAttribute("class")).toContain(
+        "progress-douyin-loading"
+      );
 
       act(() => {
         useMusicStore.setState({ isLoading: false });
@@ -197,12 +221,13 @@ describe("MusicNowPlayingBar", () => {
     }
   });
 
-  it("单击左侧唱片进入播放页，且不展开控制按钮", () => {
+  it("单击左侧封面切换播放或暂停，不触发打开播放页", () => {
+    useMusicStore.setState({ isPlaying: true });
     const onOpenFullScreen = vi.fn();
     renderBar(onOpenFullScreen);
 
     const discBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="打开播放页"]'
+      '[data-testid="now-playing-cover-toggle"]'
     );
     expect(discBtn).not.toBeNull();
 
@@ -210,11 +235,13 @@ describe("MusicNowPlayingBar", () => {
       discBtn!.click();
     });
 
-    expect(onOpenFullScreen).toHaveBeenCalledTimes(1);
+    expect(togglePlaySpy).toHaveBeenCalledTimes(1);
+    expect(onOpenFullScreen).not.toHaveBeenCalled();
     expectControlsVisible(false);
   });
 
   it("单击播放条后淡出标题与歌手信息并淡入三个播放控制按钮", () => {
+    useMusicStore.setState({ isPlaying: true });
     const onOpenFullScreen = vi.fn();
     const { container: rootEl } = renderBar(onOpenFullScreen);
 
@@ -232,6 +259,7 @@ describe("MusicNowPlayingBar", () => {
   });
 
   it("控制按钮显示期间点击切歌与播放暂停不会收起按钮，点击外部或再次点击空白区会恢复信息展示", () => {
+    useMusicStore.setState({ isPlaying: true });
     const onOpenFullScreen = vi.fn();
     const { container: rootEl } = renderBar(onOpenFullScreen);
 
@@ -246,7 +274,7 @@ describe("MusicNowPlayingBar", () => {
       'button[aria-label="上一首"]'
     )!;
     const playBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="播放"]'
+      'button[aria-label="播放"], button[aria-label="暂停"]'
     )!;
     const nextBtn = document.querySelector<HTMLButtonElement>(
       'button[aria-label="下一首"]'
@@ -278,6 +306,7 @@ describe("MusicNowPlayingBar", () => {
   it("展开控制按钮后若 3 秒内无操作则自动恢复原状，有切歌/暂停操作时重置 3 秒计时", () => {
     vi.useFakeTimers();
     try {
+      useMusicStore.setState({ isPlaying: true });
       const { container: rootEl } = renderBar();
 
       const infoText = Array.from(rootEl.querySelectorAll("span")).find((el) =>
@@ -316,6 +345,7 @@ describe("MusicNowPlayingBar", () => {
   });
 
   it("底部进度条压在底边正中、平常隐藏头部圆球，配色随底色高反差自适应", () => {
+    useMusicStore.setState({ isPlaying: true });
     // 1. 未开背景（浅色主题白底）使用深墨高反差前景色
     const { container: lightEl } = renderBar();
     const defaultFill = lightEl.querySelector<HTMLElement>(
@@ -387,6 +417,7 @@ describe("MusicNowPlayingBar", () => {
   });
 
   it("支持在播放条任意位置左右滑动调节进度且不误触发按钮展开，展开或滑动时进度条变粗并显示头部圆球，进度条本身不响应单击", () => {
+    useMusicStore.setState({ isPlaying: true });
     renderBar();
 
     const barEl = document.querySelector<HTMLElement>(
@@ -402,7 +433,7 @@ describe("MusicNowPlayingBar", () => {
       '[data-testid="now-playing-progress-thumb"]'
     )!;
     const playBtn = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="播放"]'
+      'button[aria-label="播放"], button[aria-label="暂停"]'
     )!;
 
     // 进度条避开左右圆弧且跨骑底边正中，整个播放条禁用浏览器侧滑/平移接管
@@ -485,6 +516,7 @@ describe("MusicNowPlayingBar", () => {
   it("展开控制按钮后按住头部圆球拖拽不触发单击隐藏，并暂停 3 秒自动收起计时", () => {
     vi.useFakeTimers();
     try {
+      useMusicStore.setState({ isPlaying: true });
       const { container: rootEl } = renderBar();
       const infoText = Array.from(rootEl.querySelectorAll("span")).find((el) =>
         el.textContent?.includes("晴天")
@@ -573,7 +605,7 @@ describe("MusicNowPlayingBar", () => {
 
       // 拖拽刚结束若紧接着真实点击（例如触摸后未派发旧 click），新触摸应清除抑制，不吃掉点击
       const playBtn = document.querySelector<HTMLButtonElement>(
-        'button[aria-label="播放"]'
+        'button[aria-label="暂停"]'
       )!;
       act(() => {
         vi.advanceTimersByTime(20);
@@ -639,6 +671,7 @@ describe("MusicNowPlayingBar", () => {
     );
 
     useMusicStore.setState({
+      isPlaying: true,
       queue: [
         {
           ...sampleTrack,
@@ -669,6 +702,7 @@ describe("MusicNowPlayingBar", () => {
   });
 
   it("在播放条上滑时直接进入全屏播放页且不展开控制按钮", () => {
+    useMusicStore.setState({ isPlaying: true });
     const onOpenFullScreen = vi.fn();
     renderBar(onOpenFullScreen);
 
@@ -837,5 +871,70 @@ describe("MusicNowPlayingBar", () => {
     ).not.toBeNull();
 
     rectSpy.mockRestore();
+  });
+
+  it("上滑打开全屏后返回，即使 WebView 吞掉 click，触摸轻点播放条与封面仍可在 touchend 正常响应", () => {
+    useMusicStore.setState({ isPlaying: true });
+    const onOpenFullScreen = vi.fn();
+    renderBar(onOpenFullScreen);
+
+    const barEl = document.querySelector<HTMLElement>(
+      "[data-now-playing-bar]"
+    )!;
+    const infoEl = document.querySelector<HTMLElement>(
+      '[data-testid="now-playing-info"]'
+    )!;
+    const coverBtn = document.querySelector<HTMLElement>(
+      '[data-testid="now-playing-cover-toggle"]'
+    )!;
+
+    // 1. 先上滑打开全屏
+    act(() => {
+      barEl.dispatchEvent(
+        new TouchEvent("touchstart", {
+          bubbles: true,
+          touches: [{ clientX: 150, clientY: 600 } as Touch],
+        })
+      );
+      window.dispatchEvent(
+        new TouchEvent("touchmove", {
+          bubbles: true,
+          cancelable: true,
+          touches: [{ clientX: 150, clientY: 550 } as Touch],
+        })
+      );
+    });
+    expect(onOpenFullScreen).toHaveBeenCalledTimes(1);
+
+    // 2. 返回后轻点信息区（仅派发 touchstart + touchend，不派发 click）
+    act(() => {
+      infoEl.dispatchEvent(
+        new TouchEvent("touchstart", {
+          bubbles: true,
+          touches: [{ clientX: 150, clientY: 600 } as Touch],
+        })
+      );
+      window.dispatchEvent(new TouchEvent("touchend", { bubbles: true }));
+    });
+    expectControlsVisible(true);
+
+    // 即使随后补发 click，也不应把刚展开的按钮又切回隐藏
+    act(() => {
+      infoEl.click();
+    });
+    expectControlsVisible(true);
+
+    // 3. 轻点封面（仅 touchstart + touchend），直接触发 togglePlay，且补发 click 不重复触发
+    act(() => {
+      coverBtn.dispatchEvent(
+        new TouchEvent("touchstart", {
+          bubbles: true,
+          touches: [{ clientX: 30, clientY: 600 } as Touch],
+        })
+      );
+      window.dispatchEvent(new TouchEvent("touchend", { bubbles: true }));
+      coverBtn.click();
+    });
+    expect(togglePlaySpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -7,17 +7,13 @@ import { usePlayContextHandler } from "@/hooks/usePlayContextHandler";
 import { PageLoader } from "@/components/PageLoader";
 import { PageLayout } from "@/components/PageLayout";
 import { MusicPlaylistView } from "@/components/MusicPlaylistView";
+import { MusicSearchView } from "@/components/MusicSearchView";
 import { ListMusic } from "lucide-react";
 import { useActivePlaylists } from "@/hooks/use-active-playlists";
 
 // ==========================================
-// 1. 懒加载路由组件 (保持极速首屏)
+// 1. 懒加载路由组件 (首页 MusicSearchView 保持静态导入确保冷启动即刻可见)
 // ==========================================
-const MusicSearchView = lazy(() =>
-  import("@/components/MusicSearchView").then((m) => ({
-    default: m.MusicSearchView,
-  }))
-);
 const FavoritesView = lazy(() =>
   import("@/components/FavoritesView").then((m) => ({
     default: m.FavoritesView,

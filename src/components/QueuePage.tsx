@@ -35,9 +35,9 @@ export function QueuePage({
   const clearButton =
     queue.length > 0 ? (
       <Button
-        variant="secondary"
+        variant="ghost"
         size="icon"
-        className="h-8 w-8 rounded-full"
+        className="h-8 w-8 rounded-full bg-primary/10 text-primary hover:bg-primary/20 hover:text-primary"
         aria-label="清空播放列表"
         onClick={async () => {
           if (

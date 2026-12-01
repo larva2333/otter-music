@@ -269,6 +269,9 @@ describe("LocalMusicPage", () => {
     useLocalMusicStore.setState({ files: [] });
 
     renderPage();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 280));
+    });
     await flushReact();
 
     expect(LocalMusicPlugin.scanLocalMusic).toHaveBeenCalledTimes(1);
@@ -374,6 +377,9 @@ describe("LocalMusicPage", () => {
     });
 
     renderPage();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 280));
+    });
     await flushReact();
 
     expect(LocalMusicPlugin.getExcludedFolders).not.toHaveBeenCalled();
@@ -403,6 +409,9 @@ describe("LocalMusicPage", () => {
     });
 
     renderPage();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 280));
+    });
     await flushReact();
 
     await act(async () => {
@@ -435,6 +444,9 @@ describe("LocalMusicPage", () => {
     });
 
     renderPage();
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 280));
+    });
     await flushReact();
 
     await act(async () => {

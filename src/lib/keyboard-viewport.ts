@@ -116,6 +116,10 @@ export function bindKeyboardViewport(shell: HTMLElement): () => void {
     const tabBar = shell.querySelector<HTMLElement>("[data-kb-tabbar]");
     const barH = patch && tabBar ? tabBar.offsetHeight : 0;
     document.documentElement.style.setProperty("--kb-bar-h", `${barH}px`);
+    document.documentElement.style.setProperty(
+      "--kb-pad",
+      patch ? "12px" : "0px"
+    );
 
     if (!patch) {
       shell.style.height = "";
@@ -157,6 +161,7 @@ export function bindKeyboardViewport(shell: HTMLElement): () => void {
     document.documentElement.style.removeProperty("--kb-lift");
     document.documentElement.style.removeProperty("--kb-half");
     document.documentElement.style.removeProperty("--kb-bar-h");
+    document.documentElement.style.removeProperty("--kb-pad");
     document.documentElement.style.removeProperty("--kb-anim");
   };
 }

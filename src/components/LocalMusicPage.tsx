@@ -1,6 +1,13 @@
 "use client";
 
-import { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import {
+  useState,
+  useEffect,
+  useMemo,
+  useCallback,
+  useRef,
+  useDeferredValue,
+} from "react";
 import {
   RefreshCw,
   Music,
@@ -182,37 +189,49 @@ export function LocalMusicPage({
     if (initRef.current) return;
     initRef.current = true;
     let cancelled = false;
-    // persist 的恢复是异步的：必须先等 IndexedDB 里的缓存列表恢复完，
-    // 再判断要不要扫描。否则冷启动时 store 还没水合就被误判成空的，
-    // 每次进页面都白白全量扫一遍 —— 这是本地音乐页打开慢的主因。
-    whenLocalMusicHydrated(1500).then(() => {
-      if (cancelled) return;
-      if (useLocalMusicStore.getState().files.length > 0) return;
-      performScan("quick").catch((err) => {
-        logger.error("LocalMusicPage", "Initial local music scan failed", err);
+    // 延迟到切页动画/首帧交互之后再触发异步水合与扫描检查，避免抢占主线程让其他页面点不动
+    const timer = window.setTimeout(() => {
+      whenLocalMusicHydrated(1500).then(() => {
+        if (cancelled) return;
+        if (useLocalMusicStore.getState().files.length > 0) return;
+        performScan("quick").catch((err) => {
+          logger.error(
+            "LocalMusicPage",
+            "Initial local music scan failed",
+            err
+          );
+        });
       });
-    });
+    }, 250);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
   }, [performScan]);
 
-  // 列表里的曲名/歌手/专辑统一按简体显示。幂等：转换后没有变化就返回原引用，
-  // 因此不会反复触发；持久化数据恢复（hydration）后会再补一次。
+  // 列表里的曲名/歌手/专辑统一按简体显示，放到异步宏任务中执行避免阻塞切页点击
   const simplifyingRef = useRef(false);
   useEffect(() => {
     if (simplifyingRef.current || files.length === 0) return;
-    simplifyingRef.current = true;
-    simplifyLocalFilesText(normalizeLocalMusicFiles(files))
-      .then((simplified) => {
-        if (simplified !== files) setFiles(simplified);
-      })
-      .catch((err) => {
-        logger.error("LocalMusicPage", "Simplify local list failed", err);
-      })
-      .finally(() => {
-        simplifyingRef.current = false;
-      });
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (cancelled || simplifyingRef.current) return;
+      simplifyingRef.current = true;
+      simplifyLocalFilesText(normalizeLocalMusicFiles(files))
+        .then((simplified) => {
+          if (!cancelled && simplified !== files) setFiles(simplified);
+        })
+        .catch((err) => {
+          logger.error("LocalMusicPage", "Simplify local list failed", err);
+        })
+        .finally(() => {
+          simplifyingRef.current = false;
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [files, setFiles]);
 
   const handleScan = (type: "quick" | "full") => {
@@ -314,9 +333,11 @@ export function LocalMusicPage({
   }, []);
 
   /* --- 数据转换与播放 --- */
+  const deferredFiles = useDeferredValue(files);
+  const deferredRecords = useDeferredValue(downloadRecords);
   const tracks = useMemo(
-    () => buildLocalAndDownloadedTracks(files, downloadRecords),
-    [files, downloadRecords]
+    () => buildLocalAndDownloadedTracks(deferredFiles, deferredRecords),
+    [deferredFiles, deferredRecords]
   );
 
   const handlePlay = (track: MusicTrack | null, index?: number) => {
@@ -372,6 +393,7 @@ export function LocalMusicPage({
           compactHeader={embedded}
           showReplaceSource={false}
           showInlineCover
+          incrementalBatch={40}
           tracks={tracks}
           onExternalReorder={(newOrder) => {
             // 本地音乐列表 = 本地文件 + 下载记录混排。拖拽后的 newOrder 里

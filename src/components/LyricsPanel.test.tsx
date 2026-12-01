@@ -485,4 +485,38 @@ describe("LyricsPanel", () => {
     vi.useRealTimers();
     cleanup();
   });
+
+  it("visible 为 false 时不注册 data-page-scroll，切回 true 后恢复", async () => {
+    vi.mocked(musicApi.getLyric).mockResolvedValue({
+      lyric: "[00:00.00]第一句歌词\n[00:10.00]第二句歌词",
+      tlyric: "",
+    });
+
+    act(() => {
+      root!.render(<LyricsPanel track={neteaseTrack} visible={false} />);
+    });
+
+    await act(async () => {
+      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    const viewport = container!.querySelector(
+      '[data-slot="scroll-area-viewport"]'
+    ) as HTMLElement;
+
+    expect(viewport.hasAttribute("data-page-scroll")).toBe(false);
+
+    viewport.scrollTop = 800;
+    expect(scrollPageToTop()).toBe(false);
+
+    act(() => {
+      root!.render(<LyricsPanel track={neteaseTrack} visible={true} />);
+    });
+
+    expect(viewport.hasAttribute("data-page-scroll")).toBe(true);
+    expect(scrollPageToTop()).toBe(true);
+
+    cleanup();
+  });
 });

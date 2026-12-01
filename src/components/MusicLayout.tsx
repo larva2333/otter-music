@@ -50,7 +50,7 @@ export function MusicLayout({
           键盘弹出时 tab bar 被 --kb-lift 移到键盘后面（屏幕外），但它在 flex 流里
           仍占着自己那点高度，把内容区顶短、底部露出一条 window 背景色的白条。
           用负 margin-bottom 把这段占位抵消掉，内容区就能一直铺到键盘上沿。 */}
-      <div className="flex-1 min-h-0 relative -mb-[var(--kb-bar-h,0px)]">
+      <div className="flex-1 min-h-0 relative -mb-[var(--kb-bar-h,0px)] pb-[var(--kb-pad,0px)]">
         <div
           data-page-scroll={isTab ? undefined : ""}
           // tab 页由 RootTabPager 各自维护独立纵向滚动区，外层只做视口裁剪；

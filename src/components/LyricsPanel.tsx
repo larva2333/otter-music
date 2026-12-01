@@ -34,6 +34,8 @@ import { KaraokeText } from "./KaraokeText";
 interface LyricsPanelProps {
   track: MusicTrack | null;
   active?: boolean;
+  /** 当前是否处于可见页（全屏播放页未切到歌词时在屏外预加载，不参与回顶） */
+  visible?: boolean;
   /**
    * 歌词样式面板开关（受控）。播放页「更多」菜单的「歌词调整」和长按歌词
    * 共用这一个状态，由调用方持有。不传时组件自己管理（横屏播放/单测）。
@@ -155,6 +157,7 @@ const LyricLineView = memo(function LyricLineView({
 export function LyricsPanel({
   track,
   active = true,
+  visible = true,
   stylePanelOpen: controlledStylePanelOpen,
   onStylePanelOpenChange,
 }: LyricsPanelProps) {
@@ -222,8 +225,13 @@ export function LyricsPanel({
    */
   const [fastTime, setFastTime] = useState(currentTime);
   useEffect(() => {
+    if (!active) return;
     const audio = document.querySelector("audio");
     if (!audio) return;
+
+    queueMicrotask(() => {
+      setFastTime(audio.currentTime);
+    });
 
     let raf = 0;
     let last = 0;
@@ -235,11 +243,13 @@ export function LyricsPanel({
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [active]);
+
+  const effectiveTime = active ? fastTime : currentTime;
 
   const activeIndex =
     lyrics.length > 0
-      ? Math.max(0, findActiveLyricIndex(lyrics, fastTime, lyricOffset))
+      ? Math.max(0, findActiveLyricIndex(lyrics, effectiveTime, lyricOffset))
       : 0;
 
   const lineRefs = useRef<(HTMLDivElement | null)[]>([]);
@@ -508,10 +518,22 @@ export function LyricsPanel({
     };
   }, [handleScroll]);
 
+  const loadedTrackKeyRef = useRef<string | null>(null);
+  const trackRef = useRef(track);
   useEffect(() => {
-    if (!trackId || !source || !active) return;
+    trackRef.current = track;
+  }, [track]);
+
+  useEffect(() => {
+    if (!trackId || !source) return;
+
+    const currentKey = `${trackId}:${lyricId ?? ""}:${source}`;
+    if (loadedTrackKeyRef.current === currentKey) {
+      return;
+    }
 
     if (!lyricId) {
+      loadedTrackKeyRef.current = currentKey;
       queueMicrotask(() => {
         setLoading(false);
         setError("暂无歌词");
@@ -532,9 +554,10 @@ export function LyricsPanel({
 
     musicApi
       // 传完整曲目：本地音源要靠歌名/歌手在线反查歌词，只给文件路径查不到
-      .getLyric(lyricId, source, track)
+      .getLyric(lyricId, source, trackRef.current!)
       .then((res) => {
         if (cancelled) return;
+        loadedTrackKeyRef.current = currentKey;
 
         if (!res) {
           setError("暂无歌词");
@@ -559,13 +582,27 @@ export function LyricsPanel({
     return () => {
       cancelled = true;
     };
-  }, [track, trackId, lyricId, source, active]);
+  }, [trackId, lyricId, source]);
 
   const hasInitialPositionedRef = useRef(false);
 
   useEffect(() => {
     hasInitialPositionedRef.current = false;
   }, [trackId, lyrics.length]);
+
+  useEffect(() => {
+    if (active) return;
+    // 全屏播放器收起后重置手动滚动与跟随暂停状态，保留已定位位置避免下次打开闪烁或跳动
+    isUserScrollingRef.current = false;
+    centerIdxRef.current = -1;
+    baselineVisibleRef.current = false;
+    queueMicrotask(() => {
+      setIsUserScrolling(false);
+      setCenterLineIndex(-1);
+      setBaselineVisible(false);
+      setFollowPaused(false);
+    });
+  }, [active]);
 
   useLayoutEffect(() => {
     if (isUserScrolling || followPaused) return;
@@ -653,6 +690,11 @@ export function LyricsPanel({
 
     if (!container) return;
 
+    if (!visible) {
+      container.removeAttribute("data-page-scroll");
+      return;
+    }
+
     container.setAttribute("data-page-scroll", "");
 
     return onPageScrollToTop(() => {
@@ -671,7 +713,7 @@ export function LyricsPanel({
 
       scheduleFollowResume();
     });
-  }, [trackId, lyrics.length, scheduleFollowResume]);
+  }, [trackId, lyrics.length, scheduleFollowResume, visible]);
 
   useEffect(() => {
     return () => {

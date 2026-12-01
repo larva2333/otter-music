@@ -102,10 +102,10 @@ export function PlaylistOperations({
         <Button
           variant="ghost"
           size="icon"
-          className="size-7 rounded-full bg-primary/10 text-primary hover:bg-primary/20 hover:text-primary"
+          className="h-8 w-8 rounded-full bg-primary/10 text-primary hover:bg-primary/20 hover:text-primary"
           title="更多操作"
         >
-          <MoreHorizontal className="size-3.5" />
+          <MoreHorizontal className="h-4 w-4" />
         </Button>
       </DropdownMenuTrigger>
 

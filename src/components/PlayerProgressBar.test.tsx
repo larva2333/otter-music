@@ -55,34 +55,38 @@ describe("PlayerProgressBar", () => {
     expect(text).toContain("5:00");
   });
 
-  it("缓冲中把进度小球替换成转圈 loading", () => {
+  it("缓冲中在原点到小球之间显示抖音风格冲刺脉冲 loading", () => {
     vi.useFakeTimers();
     try {
       const el = render();
+      const loading = () =>
+        el.querySelector<HTMLElement>(
+          '[data-testid="player-progress-loading"]'
+        );
       const thumb = () =>
         el.querySelector<HTMLElement>('[data-testid="player-progress-thumb"]')!;
 
-      expect(thumb().querySelector('[role="status"]')).toBeNull();
+      expect(loading()).toBeNull();
 
       act(() => {
         useMusicStore.setState({ isLoading: true });
       });
       // 300ms 以内的短闪不显示
       act(() => vi.advanceTimersByTime(299));
-      expect(thumb().querySelector('[role="status"]')).toBeNull();
+      expect(loading()).toBeNull();
 
       act(() => vi.advanceTimersByTime(1));
-      const spinner = thumb().querySelector<HTMLElement>('[role="status"]')!;
-      expect(spinner).not.toBeNull();
-      expect(spinner.getAttribute("aria-label")).toBe("加载中");
-      expect(spinner.getAttribute("class")).toContain("animate-spin");
-      expect(spinner.querySelectorAll("line")).toHaveLength(12);
+      const indicator = loading()!;
+      expect(indicator).not.toBeNull();
+      expect(indicator.getAttribute("role")).toBe("status");
+      expect(indicator.getAttribute("aria-label")).toBe("加载中");
+      expect(indicator.className).toContain("progress-douyin-loading");
       expect(thumb().className).toContain("opacity-100");
 
       act(() => {
         useMusicStore.setState({ isLoading: false });
       });
-      expect(thumb().querySelector('[role="status"]')).toBeNull();
+      expect(loading()).toBeNull();
     } finally {
       vi.useRealTimers();
     }

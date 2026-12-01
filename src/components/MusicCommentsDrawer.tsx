@@ -107,10 +107,10 @@ function CommentsTabPane({
       className="h-full w-full shrink-0 overflow-hidden"
     >
       <ScrollArea
-        className="h-full px-6 [&>[data-slot=scroll-area-viewport]]:!overflow-x-hidden"
+        className="h-full px-6 [&>[data-slot=scroll-area-viewport]]:!overflow-x-hidden [&>[data-slot=scroll-area-viewport]>div]:!block [&>[data-slot=scroll-area-viewport]>div]:!w-full"
         viewportRef={scrollViewportRef}
       >
-        <div className="flex flex-col pb-12">
+        <div className="flex w-full min-w-0 flex-col pb-12">
           {state.loading ? (
             <div className="flex flex-col gap-6 pt-4 animate-pulse">
               {Array.from({ length: 6 }).map((_, i) => (
@@ -425,7 +425,7 @@ export function MusicCommentsDrawer({
 
 function CommentRow({ comment }: { comment: FormattedComment }) {
   return (
-    <div className="flex gap-3 py-3.5 px-0.5 border-b border-border/20 last:border-0">
+    <div className="flex w-full min-w-0 gap-3 py-3.5 px-0.5 border-b border-border/20 last:border-0">
       <MusicCover
         src={comment.avatar}
         alt={comment.userName}

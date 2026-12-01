@@ -16,6 +16,7 @@ import { CachedImage } from "@/components/CachedImage";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useMusicCover } from "@/hooks/useMusicCover";
+import { usePagerSwipe } from "@/hooks/use-pager-swipe";
 import { useTabIndicatorSync } from "@/hooks/use-tab-indicator-sync";
 import { cn } from "@/lib/utils";
 import { useHistoryStore } from "@/store/history-store";
@@ -158,13 +159,18 @@ export function PlayerQueueDrawer({
   const tabsRef = useRef<HTMLDivElement>(null);
   const tabIds = ["queue", "history"] as const;
   const activeTabIndex = activeTab === "queue" ? 0 : 1;
-  const { indicatorRef, hasIndicator, initialRect, handleTrackSettle } =
-    useTabIndicatorSync({
-      barRef: tabsRef,
-      activeIndex: activeTabIndex,
-      ids: tabIds,
-      attrName: "data-queue-tab",
-    });
+  const {
+    indicatorRef,
+    hasIndicator,
+    initialRect,
+    handleTrackDrag,
+    handleTrackSettle,
+  } = useTabIndicatorSync({
+    barRef: tabsRef,
+    activeIndex: activeTabIndex,
+    ids: tabIds,
+    attrName: "data-queue-tab",
+  });
   const prevTabIndexRef = useRef(activeTabIndex);
   useEffect(() => {
     if (prevTabIndexRef.current !== activeTabIndex) {
@@ -173,8 +179,9 @@ export function PlayerQueueDrawer({
     }
   }, [activeTabIndex, handleTrackSettle]);
 
-  // 播放列表与最近播放各有独立滚动容器：切 tab 只切换显示、不卸载，
-  // 两个列表的 scrollTop 互不干扰（共用容器会划一个带动另一个）。
+  // 播放列表与最近播放各有独立滚动容器，通过横向滑轨并排放置，支持左右滑动切换且保持各自 scrollTop
+  const pagerViewportRef = useRef<HTMLDivElement>(null);
+  const pagerTrackRef = useRef<HTMLDivElement>(null);
   const queueViewportRef = useRef<HTMLDivElement>(null);
   const historyViewportRef = useRef<HTMLDivElement>(null);
   // 自动定位到「当前播放」只在抽屉首次打开时做一次，切 tab 不再触发
@@ -182,6 +189,21 @@ export function PlayerQueueDrawer({
   // Drawer 内容在展开动画里才挂载；等视口就绪再交给 virtualizer 监听滚动，
   // 否则它拿不到 scrollElement，定位后行窗口不会跟着更新。
   const [viewportReady, setViewportReady] = useState(false);
+
+  usePagerSwipe(
+    { viewportRef: pagerViewportRef, trackRef: pagerTrackRef },
+    {
+      count: tabIds.length,
+      index: activeTabIndex,
+      enabled: open && viewportReady,
+      onChange: (idx) => {
+        const next = tabIds[idx];
+        if (next) setActiveTab(next);
+      },
+      onTrackDrag: handleTrackDrag,
+      onTrackSettle: handleTrackSettle,
+    }
+  );
   const ROW_HEIGHT = 50;
   // 两个 tab 都能定位到「当前播放」：队列按序号，历史按 id 找同一首歌
   const currentTrackId = queue[currentIndex]?.id;
@@ -409,94 +431,98 @@ export function PlayerQueueDrawer({
         {/* 列表区：只保留标题栏下方的分隔线；底部不留额外间距，
             让最后几首歌能显示到原底部导航栏所在的位置 */}
         <div className="min-h-0 flex-1 px-3 pb-[var(--safe-area-bottom)]">
-          <div className="relative h-full border-t border-border">
-            {/* 两个 tab 各自独立的 ScrollArea：用 visibility:hidden 叠放而非 display:none，
-                避免 WebView/浏览器销毁盒模型导致 scrollTop 归零及 virtualizer 尺寸重置 */}
+          <div
+            ref={pagerViewportRef}
+            data-queue-viewport=""
+            data-vaul-no-drag={direction === "right" ? "" : undefined}
+            className="relative h-full overflow-hidden border-t border-border"
+          >
             <div
-              data-queue-panel="queue"
-              aria-hidden={activeTab !== "queue"}
-              className={cn(
-                "absolute inset-0",
-                activeTab !== "queue" && "invisible pointer-events-none"
-              )}
+              ref={pagerTrackRef}
+              data-queue-track=""
+              className="flex h-full will-change-transform"
             >
-              <ScrollArea className="h-full" viewportRef={queueViewportRef}>
-                <div
-                  className="relative w-full"
-                  style={{ height: queueVirtualizer.getTotalSize() }}
-                >
-                  {queueVirtualizer.getVirtualItems().map((item) => {
-                    const i = item.index;
-                    const track = queue[i];
-                    const isCurrentTrack = i === currentIndex;
+              {/* 两个 tab 并排置于滑轨中，各自拥有独立的 ScrollArea，切 tab 不卸载也不重置 scrollTop */}
+              <div
+                data-queue-panel="queue"
+                aria-hidden={activeTab !== "queue"}
+                className="h-full w-full shrink-0"
+              >
+                <ScrollArea className="h-full" viewportRef={queueViewportRef}>
+                  <div
+                    className="relative w-full"
+                    style={{ height: queueVirtualizer.getTotalSize() }}
+                  >
+                    {queueVirtualizer.getVirtualItems().map((item) => {
+                      const i = item.index;
+                      const track = queue[i];
+                      const isCurrentTrack = i === currentIndex;
 
-                    return (
-                      <div
-                        key={item.key}
-                        data-index={i}
-                        ref={queueVirtualizer.measureElement}
-                        className="absolute left-0 top-0 w-full px-1 pb-0.5"
-                        style={{ transform: `translateY(${item.start}px)` }}
-                      >
-                        <QueueTrackItem
-                          track={track}
-                          isCurrent={isCurrentTrack}
-                          isPlaying={isCurrentTrack && isPlaying}
-                          onSelect={() => {
-                            onPlay(i);
-                            setOpen(false);
-                          }}
-                          onRemove={() => onRemove(track)}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </ScrollArea>
-            </div>
+                      return (
+                        <div
+                          key={item.key}
+                          data-index={i}
+                          ref={queueVirtualizer.measureElement}
+                          className="absolute left-0 top-0 w-full px-1 pb-0.5"
+                          style={{ transform: `translateY(${item.start}px)` }}
+                        >
+                          <QueueTrackItem
+                            track={track}
+                            isCurrent={isCurrentTrack}
+                            isPlaying={isCurrentTrack && isPlaying}
+                            onSelect={() => {
+                              onPlay(i);
+                              setOpen(false);
+                            }}
+                            onRemove={() => onRemove(track)}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </ScrollArea>
+              </div>
 
-            <div
-              data-queue-panel="history"
-              aria-hidden={activeTab !== "history"}
-              className={cn(
-                "absolute inset-0",
-                activeTab !== "history" && "invisible pointer-events-none"
-              )}
-            >
-              <ScrollArea className="h-full" viewportRef={historyViewportRef}>
-                <div
-                  className="relative w-full"
-                  style={{ height: historyVirtualizer.getTotalSize() }}
-                >
-                  {historyVirtualizer.getVirtualItems().map((item) => {
-                    const i = item.index;
-                    const track = history[i];
-                    const isCurrentTrack = track.id === currentTrackId;
+              <div
+                data-queue-panel="history"
+                aria-hidden={activeTab !== "history"}
+                className="h-full w-full shrink-0"
+              >
+                <ScrollArea className="h-full" viewportRef={historyViewportRef}>
+                  <div
+                    className="relative w-full"
+                    style={{ height: historyVirtualizer.getTotalSize() }}
+                  >
+                    {historyVirtualizer.getVirtualItems().map((item) => {
+                      const i = item.index;
+                      const track = history[i];
+                      const isCurrentTrack = track.id === currentTrackId;
 
-                    return (
-                      <div
-                        key={item.key}
-                        data-index={i}
-                        ref={historyVirtualizer.measureElement}
-                        className="absolute left-0 top-0 w-full px-1 pb-0.5"
-                        style={{ transform: `translateY(${item.start}px)` }}
-                      >
-                        <QueueTrackItem
-                          track={track}
-                          isCurrent={isCurrentTrack}
-                          isPlaying={isCurrentTrack && isPlaying}
-                          onSelect={() => {
-                            // 历史歌曲先加入队列再播放
-                            onPlayTrack?.(track);
-                            setOpen(false);
-                          }}
-                          onRemove={() => removeFromHistory(track.id)}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </ScrollArea>
+                      return (
+                        <div
+                          key={item.key}
+                          data-index={i}
+                          ref={historyVirtualizer.measureElement}
+                          className="absolute left-0 top-0 w-full px-1 pb-0.5"
+                          style={{ transform: `translateY(${item.start}px)` }}
+                        >
+                          <QueueTrackItem
+                            track={track}
+                            isCurrent={isCurrentTrack}
+                            isPlaying={isCurrentTrack && isPlaying}
+                            onSelect={() => {
+                              // 历史歌曲先加入队列再播放
+                              onPlayTrack?.(track);
+                              setOpen(false);
+                            }}
+                            onRemove={() => removeFromHistory(track.id)}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </ScrollArea>
+              </div>
             </div>
           </div>
         </div>

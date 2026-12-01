@@ -7,7 +7,7 @@ import {
   useState,
   type RefObject,
 } from "react";
-import { Loader2 } from "lucide-react";
+import { BadgeCheck, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAutoLoadMore } from "@/hooks/use-auto-load-more";
 import { usePagerSwipe } from "@/hooks/use-pager-swipe";
@@ -394,6 +394,7 @@ function CategoryPanel({
           title: item.name,
           subtitle: "",
           coverUrl: item.coverUrl,
+          verified: item.verified ?? false,
           onClick: () => onOpenArtist(item.id),
         }))
       : tab === "album"
@@ -402,6 +403,7 @@ function CategoryPanel({
             title: item.name,
             subtitle: item.artistName,
             coverUrl: item.coverUrl,
+            verified: false,
             onClick: () => onOpenAlbum(item.id),
           }))
         : categories.playlists.map((item) => ({
@@ -409,6 +411,7 @@ function CategoryPanel({
             title: item.name,
             subtitle: "",
             coverUrl: item.coverUrl,
+            verified: false,
             onClick: () => onOpenPlaylist(item.id),
           }));
 
@@ -463,9 +466,22 @@ function CategoryPanel({
               <CachedImage src={row.coverUrl} alt={t2s(row.title)} size={80} />
             </div>
             <div className="min-w-0 flex-1 flex flex-col gap-0.5">
-              <span className="block truncate font-medium text-foreground">
-                {t2s(row.title)}
-              </span>
+              <div className="min-w-0 flex items-center gap-1.5">
+                <span className="truncate font-medium text-foreground">
+                  {t2s(row.title)}
+                </span>
+                {row.verified ? (
+                  <span
+                    data-testid="artist-verified-badge"
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium leading-none text-primary"
+                  >
+                    <span className="h-3 w-3 shrink-0 flex-[0_0_12px] min-w-3 min-h-3">
+                      <BadgeCheck className="h-full w-full" />
+                    </span>
+                    官方
+                  </span>
+                ) : null}
+              </div>
               {row.subtitle ? (
                 <span className="block truncate text-xs text-muted-foreground">
                   {t2s(row.subtitle)}

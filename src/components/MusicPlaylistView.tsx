@@ -32,6 +32,7 @@ import { format } from "date-fns";
 import { t2s } from "@/lib/utils/t2s";
 import { AddByUrlDrawer } from "./AddByUrlDrawer";
 import { useSearchBackClear } from "@/hooks/useSearchBackClear";
+import { useBottomOverlapSpacer } from "@/hooks/useBottomOverlapSpacer";
 import { logger } from "@/lib/logger";
 
 interface MusicPlaylistViewProps {
@@ -138,6 +139,7 @@ export function MusicPlaylistView({
     Set<string> | undefined
   >();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
 
   // 搜索框聚焦时，返回键＝清空内容并收起键盘（一步到位），不退出到桌面
   const dismissSearch = useCallback(() => {
@@ -169,6 +171,17 @@ export function MusicPlaylistView({
     () => filterTracks(tracks, searchQuery),
     [tracks, searchQuery]
   );
+
+  const bottomSpacerHeight = useBottomOverlapSpacer({
+    scrollRef: scrollContainerRef,
+    contentRef,
+    itemCount: filteredTracks.length,
+    enabled: !externalScrollRef,
+    lastItemSelector:
+      filteredTracks.length > 0
+        ? `[data-index="${filteredTracks.length - 1}"]`
+        : undefined,
+  });
 
   const handleDeduplicate = () => {
     if (!playlistId) return;
@@ -469,37 +482,47 @@ export function MusicPlaylistView({
           !hideHeader && "bg-background/50"
         )}
       >
-        <MusicTrackList
-          dense={dense}
-          tracks={filteredTracks}
-          scrollContainerRef={externalScrollRef ?? scrollContainerRef}
-          incrementalBatch={incrementalBatch}
-          onPlay={(track) =>
-            onPlay(
-              track,
-              tracks.findIndex((t) => t.id === track.id)
-            )
-          }
-          playlistId={playlistId}
-          currentTrackId={currentTrackId}
-          isPlaying={isPlaying}
-          onRemove={onRemove}
-          onBatchRemove={onBatchRemove}
-          removeLabel={removeLabel}
-          confirmRemove={confirmRemove}
-          onReorder={
-            onExternalReorder ??
-            (isPersonalPlaylist && !searchQuery ? handleReorder : undefined)
-          }
-          preselectedIds={dedupeSelectedIds}
-          showCover={showTrackCover}
-          showInlineCover={showInlineCover}
-          hideHeader={hideHeader}
-          showReplaceSource={showReplaceSource}
-          onSelectionModeChange={(active) => {
-            if (!active) setDedupeSelectedIds(undefined);
-          }}
-        />
+        <div ref={externalScrollRef ? undefined : contentRef}>
+          <MusicTrackList
+            dense={dense}
+            tracks={filteredTracks}
+            scrollContainerRef={externalScrollRef ?? scrollContainerRef}
+            noBottomSpacer={!externalScrollRef}
+            incrementalBatch={incrementalBatch}
+            onPlay={(track) =>
+              onPlay(
+                track,
+                tracks.findIndex((t) => t.id === track.id)
+              )
+            }
+            playlistId={playlistId}
+            currentTrackId={currentTrackId}
+            isPlaying={isPlaying}
+            onRemove={onRemove}
+            onBatchRemove={onBatchRemove}
+            removeLabel={removeLabel}
+            confirmRemove={confirmRemove}
+            onReorder={
+              onExternalReorder ??
+              (isPersonalPlaylist && !searchQuery ? handleReorder : undefined)
+            }
+            preselectedIds={dedupeSelectedIds}
+            showCover={showTrackCover}
+            showInlineCover={showInlineCover}
+            hideHeader={hideHeader}
+            showReplaceSource={showReplaceSource}
+            onSelectionModeChange={(active) => {
+              if (!active) setDedupeSelectedIds(undefined);
+            }}
+          />
+        </div>
+        {!externalScrollRef && bottomSpacerHeight > 0 && (
+          <div
+            aria-hidden
+            className="shrink-0 pointer-events-none"
+            style={{ height: bottomSpacerHeight }}
+          />
+        )}
       </div>
 
       <Drawer open={isCoverDialogOpen} onOpenChange={setIsCoverDialogOpen}>

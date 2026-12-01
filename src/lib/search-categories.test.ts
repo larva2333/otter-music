@@ -119,7 +119,9 @@ describe("fetchSearchCategories", () => {
 
     const result = await fetchSearchCategories("周杰伦");
 
-    expect(result.artists).toEqual([{ id: "1", name: "周杰伦" }]);
+    expect(result.artists).toEqual([
+      { id: "1", name: "周杰伦", verified: true },
+    ]);
     expect(result.playlists).toEqual([{ id: "9", name: "周杰伦热门" }]);
     expect(result.hasMore).toEqual({
       artist: false,

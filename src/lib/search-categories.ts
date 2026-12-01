@@ -16,7 +16,12 @@ export const SEARCH_RESULT_TABS: { id: SearchResultTab; label: string }[] = [
 ];
 
 export interface SearchCategoryGroups {
-  artists: { id: string; name: string; coverUrl?: string }[];
+  artists: {
+    id: string;
+    name: string;
+    coverUrl?: string;
+    verified?: boolean;
+  }[];
   albums: { id: string; name: string; artistName: string; coverUrl?: string }[];
   playlists: { id: string; name: string; coverUrl?: string }[];
 }
@@ -77,22 +82,43 @@ function pageHasMore(received: number, offset: number, total?: number) {
   return received >= SEARCH_CATEGORY_PAGE_SIZE;
 }
 
+function isVerifiedArtist(item: {
+  accountId?: number;
+  albumSize?: number;
+  musicSize?: number;
+  mvSize?: number;
+}): boolean {
+  const albumSize = item.albumSize ?? 0;
+  const musicSize = item.musicSize ?? 0;
+  const mvSize = item.mvSize ?? 0;
+  if (albumSize <= 0 && musicSize <= 0) return false;
+  if (mvSize > 0) return true;
+  if (!item.accountId && albumSize >= 5 && musicSize >= 10) return true;
+  return albumSize >= 10 && musicSize >= 30;
+}
+
 function mapArtists(
   items: {
     id?: string | number;
     name?: string;
     picUrl?: string;
     img1v1Url?: string;
+    accountId?: number;
+    albumSize?: number;
+    musicSize?: number;
+    mvSize?: number;
   }[] = []
 ) {
   return items
     .filter((item) => item?.id && item.name)
     .map((item) => {
       const coverUrl = item.picUrl || item.img1v1Url;
+      const verified = isVerifiedArtist(item);
       return {
         id: String(item.id),
         name: item.name ?? "",
         ...(coverUrl ? { coverUrl } : {}),
+        ...(verified ? { verified: true } : {}),
       };
     });
 }
@@ -361,6 +387,7 @@ export async function fetchSearchCategories(
         id: String(item.id),
         name: item.name,
         ...(item.picUrl ? { coverUrl: item.picUrl } : {}),
+        verified: true,
       })),
       albums: (suggest.albums ?? []).map((item) => ({
         id: String(item.id),

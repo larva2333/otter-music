@@ -118,6 +118,7 @@ import { usePagerSwipe } from "@/hooks/use-pager-swipe";
 import { useIsRootTabActive, useRootPager } from "@/hooks/use-root-pager";
 import { useTabIndicatorSync } from "@/hooks/use-tab-indicator-sync";
 import { useLoadMoreOnVisible } from "@/hooks/use-load-more-on-visible";
+import { useBottomOverlapSpacer } from "@/hooks/useBottomOverlapSpacer";
 import { useTabReclick } from "@/hooks/use-tab-reclick";
 import { useSearchBackClear } from "@/hooks/useSearchBackClear";
 import { useExitLayerStore } from "@/hooks/useExitLayer";
@@ -624,6 +625,7 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
 
   /* 我的歌单卡片列表「上滑加载」：首屏 10 个，滚动到底部附近再补一批 */
   const minePaneRef = useRef<HTMLDivElement>(null);
+  const mineContentRef = useRef<HTMLDivElement>(null);
   const [mineVisible, setMineVisible] = useState(MINE_LIST_PAGE_SIZE);
   // 歌单数据或搜索条件变化后回到第一批（渲染期比较，避免 effect 里 setState 级联渲染）
   const [seenPlaylists, setSeenPlaylists] = useState(activePlaylists);
@@ -644,6 +646,12 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
       setMineVisible((c) =>
         Math.min(c + MINE_LIST_PAGE_SIZE, filteredPlaylists.length)
       ),
+  });
+  const mineBottomSpacerHeight = useBottomOverlapSpacer({
+    scrollRef: minePaneRef,
+    contentRef: mineContentRef,
+    itemCount: Math.min(mineVisible, filteredPlaylists.length),
+    active: activeTab === "mine",
   });
 
   // 歌单项本身放得下时不让面板滚动：面板底部有 144px 留白（给播放条让位），
@@ -967,6 +975,7 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
       document.addEventListener("touchmove", onMove, { passive: false });
       document.addEventListener("touchend", finish);
       document.addEventListener("touchcancel", finish);
+      // eslint-disable-next-line react-hooks/immutability
       stopDragSelectRef.current = finish;
     },
     []
@@ -1424,84 +1433,87 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                       // 只有当前可见的面板挂 data-page-scroll：回顶 / 滚动恢复都按这个标记
                       // 找容器，其余面板不参与。
                       data-page-scroll={activeTab === "mine" ? "" : undefined}
-                      className="flex-1 min-h-0 overflow-y-auto overscroll-none scrollbar-hide pb-bottom-stack"
+                      className="flex-1 min-h-0 overflow-y-auto overscroll-none scrollbar-hide"
                     >
-                      {activePlaylists.length === 0 ? (
-                        <div className="flex flex-col items-center justify-center px-5 py-10 text-center">
-                          <PlaylistIcon className="h-10 w-10 text-muted-foreground/40 mb-2" />
-                          <p className="text-muted-foreground text-sm">
-                            暂无歌单
-                          </p>
-                          <p className="text-muted-foreground/60 text-xs mt-1">
-                            点击"新建"创建你的第一个歌单
-                          </p>
-                        </div>
-                      ) : filteredPlaylists.length === 0 ? (
-                        <div className="flex flex-col items-center justify-center px-5 py-10 text-center">
-                          <PlaylistIcon className="h-10 w-10 text-muted-foreground/40 mb-2" />
-                          <p className="text-muted-foreground text-sm">
-                            没有找到匹配的歌单
-                          </p>
-                        </div>
-                      ) : (
-                        <>
-                          {/* 表头：与 MusicTrackList 对齐（# + 排序 + 多选按钮） */}
-                          <div className="sticky top-0 z-20 border-b bg-background">
-                            <div className="grid items-center px-4 h-10 text-sm font-bold text-muted-foreground gap-4 grid-cols-[1.75rem_1fr_auto]">
-                              {!isPlaylistSelectionMode ? (
-                                <>
-                                  <div className="text-center">#</div>
-                                  <DropdownMenu
-                                    modal={false}
-                                    open={sortMenuOpen}
-                                    onOpenChange={setSortMenuOpen}
-                                  >
-                                    <DropdownMenuTrigger asChild>
-                                      <button
-                                        className="flex items-center gap-1 -ml-1 text-sm font-bold text-muted-foreground hover:text-foreground transition-colors justify-self-start"
-                                        aria-label="切换歌单排序"
-                                      >
-                                        {playlistSortState.field ===
-                                        "default" ? (
-                                          <>
-                                            <ArrowDownUp className="h-3 w-3" />
-                                            默认排序
-                                          </>
-                                        ) : (
-                                          <>
-                                            {
-                                              PLAYLIST_SORT_LABELS[
-                                                playlistSortState.field
-                                              ]
-                                            }
-                                            {playlistSortState.dir === "asc" ? (
-                                              <ArrowUp className="h-3 w-3 text-primary" />
-                                            ) : (
-                                              <ArrowDown className="h-3 w-3 text-primary" />
-                                            )}
-                                          </>
-                                        )}
-                                      </button>
-                                    </DropdownMenuTrigger>
-                                    <DropdownMenuContent align="start">
-                                      <DropdownMenuItem
-                                        className={cn(
-                                          playlistSortState.field ===
-                                            "default" &&
-                                            "bg-accent text-primary-foreground"
-                                        )}
-                                        onClick={() =>
-                                          handlePlaylistSortSelect("default")
-                                        }
-                                      >
-                                        默认排序
-                                        {playlistSortState.field ===
-                                          "default" && (
-                                          <Check className="h-3.5 w-3.5 ml-auto text-primary-foreground" />
-                                        )}
-                                      </DropdownMenuItem>
-                                      {(["name", "count", "time"] as const).map(
-                                        (field) => (
+                      <div ref={mineContentRef}>
+                        {activePlaylists.length === 0 ? (
+                          <div className="flex flex-col items-center justify-center px-5 py-10 text-center">
+                            <PlaylistIcon className="h-10 w-10 text-muted-foreground/40 mb-2" />
+                            <p className="text-muted-foreground text-sm">
+                              暂无歌单
+                            </p>
+                            <p className="text-muted-foreground/60 text-xs mt-1">
+                              点击"新建"创建你的第一个歌单
+                            </p>
+                          </div>
+                        ) : filteredPlaylists.length === 0 ? (
+                          <div className="flex flex-col items-center justify-center px-5 py-10 text-center">
+                            <PlaylistIcon className="h-10 w-10 text-muted-foreground/40 mb-2" />
+                            <p className="text-muted-foreground text-sm">
+                              没有找到匹配的歌单
+                            </p>
+                          </div>
+                        ) : (
+                          <>
+                            {/* 表头：与 MusicTrackList 对齐（# + 排序 + 多选按钮） */}
+                            <div className="sticky top-0 z-20 border-b bg-background">
+                              <div className="grid items-center px-4 h-10 text-sm font-bold text-muted-foreground gap-4 grid-cols-[1.75rem_1fr_auto]">
+                                {!isPlaylistSelectionMode ? (
+                                  <>
+                                    <div className="text-center">#</div>
+                                    <DropdownMenu
+                                      modal={false}
+                                      open={sortMenuOpen}
+                                      onOpenChange={setSortMenuOpen}
+                                    >
+                                      <DropdownMenuTrigger asChild>
+                                        <button
+                                          className="flex items-center gap-1 -ml-1 text-sm font-bold text-muted-foreground hover:text-foreground transition-colors justify-self-start"
+                                          aria-label="切换歌单排序"
+                                        >
+                                          {playlistSortState.field ===
+                                          "default" ? (
+                                            <>
+                                              <ArrowDownUp className="h-3 w-3" />
+                                              默认排序
+                                            </>
+                                          ) : (
+                                            <>
+                                              {
+                                                PLAYLIST_SORT_LABELS[
+                                                  playlistSortState.field
+                                                ]
+                                              }
+                                              {playlistSortState.dir ===
+                                              "asc" ? (
+                                                <ArrowUp className="h-3 w-3 text-primary" />
+                                              ) : (
+                                                <ArrowDown className="h-3 w-3 text-primary" />
+                                              )}
+                                            </>
+                                          )}
+                                        </button>
+                                      </DropdownMenuTrigger>
+                                      <DropdownMenuContent align="start">
+                                        <DropdownMenuItem
+                                          className={cn(
+                                            playlistSortState.field ===
+                                              "default" &&
+                                              "bg-accent text-primary-foreground"
+                                          )}
+                                          onClick={() =>
+                                            handlePlaylistSortSelect("default")
+                                          }
+                                        >
+                                          默认排序
+                                          {playlistSortState.field ===
+                                            "default" && (
+                                            <Check className="h-3.5 w-3.5 ml-auto text-primary-foreground" />
+                                          )}
+                                        </DropdownMenuItem>
+                                        {(
+                                          ["name", "count", "time"] as const
+                                        ).map((field) => (
                                           <DropdownMenuItem
                                             key={field}
                                             className={cn(
@@ -1519,312 +1531,331 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                                               <Check className="h-3.5 w-3.5 ml-auto text-primary-foreground" />
                                             )}
                                           </DropdownMenuItem>
-                                        )
-                                      )}
-                                    </DropdownMenuContent>
-                                  </DropdownMenu>
-                                  <div className="flex justify-end gap-1">
-                                    <Button
-                                      variant="ghost"
-                                      size="icon"
-                                      className="h-7 w-7"
-                                      aria-label="多选歌单"
-                                      onClick={() =>
-                                        setIsPlaylistSelectionMode(true)
-                                      }
-                                    >
-                                      <ListChecks className="h-3.5 w-3.5" />
-                                    </Button>
-                                  </div>
-                                </>
-                              ) : (
-                                <>
-                                  <div className="flex justify-center">
-                                    <Checkbox
-                                      checked={
-                                        selectedPlaylistIds.size > 0 &&
-                                        selectedPlaylistIds.size ===
-                                          filteredPlaylists.length
-                                      }
-                                      onCheckedChange={togglePlaylistSelectAll}
-                                    />
-                                  </div>
-                                  <div className="flex items-center min-w-0">
-                                    <span className="text-sm text-foreground truncate">
-                                      已选 {selectedPlaylistIds.size} 个
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center gap-1 justify-end">
-                                    <Popover
-                                      open={batchMenuOpen}
-                                      onOpenChange={setBatchMenuOpen}
-                                    >
-                                      <PopoverTrigger asChild>
-                                        <Button
-                                          size="icon"
-                                          variant="ghost"
-                                          className="h-7 w-7 mr-1.5"
-                                          disabled={
-                                            selectedPlaylistIds.size === 0
-                                          }
-                                          aria-label="批量操作"
-                                        >
-                                          <MoreVertical className="w-3.5 h-3.5" />
-                                        </Button>
-                                      </PopoverTrigger>
-                                      <PopoverContent
-                                        side="bottom"
-                                        align="end"
-                                        className="w-40 p-1"
+                                        ))}
+                                      </DropdownMenuContent>
+                                    </DropdownMenu>
+                                    <div className="flex justify-end gap-1">
+                                      <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        className="h-7 w-7"
+                                        aria-label="多选歌单"
+                                        onClick={() =>
+                                          setIsPlaylistSelectionMode(true)
+                                        }
                                       >
-                                        <div
-                                          className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer"
-                                          onClick={handleMergeToNewPlaylist}
+                                        <ListChecks className="h-3.5 w-3.5" />
+                                      </Button>
+                                    </div>
+                                  </>
+                                ) : (
+                                  <>
+                                    <div className="flex justify-center">
+                                      <Checkbox
+                                        checked={
+                                          selectedPlaylistIds.size > 0 &&
+                                          selectedPlaylistIds.size ===
+                                            filteredPlaylists.length
+                                        }
+                                        onCheckedChange={
+                                          togglePlaylistSelectAll
+                                        }
+                                      />
+                                    </div>
+                                    <div className="flex items-center min-w-0">
+                                      <span className="text-sm text-foreground truncate">
+                                        已选 {selectedPlaylistIds.size} 个
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1 justify-end">
+                                      <Popover
+                                        open={batchMenuOpen}
+                                        onOpenChange={setBatchMenuOpen}
+                                      >
+                                        <PopoverTrigger asChild>
+                                          <Button
+                                            size="icon"
+                                            variant="ghost"
+                                            className="h-7 w-7 mr-1.5"
+                                            disabled={
+                                              selectedPlaylistIds.size === 0
+                                            }
+                                            aria-label="批量操作"
+                                          >
+                                            <MoreVertical className="w-3.5 h-3.5" />
+                                          </Button>
+                                        </PopoverTrigger>
+                                        <PopoverContent
+                                          side="bottom"
+                                          align="end"
+                                          className="w-40 p-1"
                                         >
-                                          <FolderPlus className="mr-2 h-3.5 w-3.5" />
-                                          合并到新歌单
-                                        </div>
-                                        <div
-                                          className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer"
-                                          onClick={() => {
-                                            setBatchMenuOpen(false);
-                                            const targets =
-                                              getSelectedPlaylists();
-                                            resetPlaylistSelection();
-                                            handleDownloadPlaylists(targets);
-                                          }}
-                                        >
-                                          <Download className="mr-2 h-3.5 w-3.5" />
-                                          下载
-                                        </div>
-                                        <div
-                                          className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer"
-                                          onClick={() => {
-                                            setBatchMenuOpen(false);
-                                            handleAddPlaylistsToPlay(
-                                              getSelectedPlaylists()
-                                            );
-                                            resetPlaylistSelection();
-                                          }}
-                                        >
-                                          <Plus className="mr-2 h-3.5 w-3.5" />
-                                          添加到播放
-                                        </div>
-                                        <div
-                                          className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer"
-                                          onClick={() => {
-                                            setBatchMenuOpen(false);
-                                            setReplaceSourcePlaylists(
-                                              getSelectedPlaylists()
-                                            );
-                                            resetPlaylistSelection();
-                                          }}
-                                        >
-                                          <RefreshCw className="mr-2 h-3.5 w-3.5" />
-                                          替换音源
-                                        </div>
-                                        <div
-                                          className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer"
-                                          onClick={() => {
-                                            setBatchMenuOpen(false);
-                                            const targets =
-                                              getSelectedPlaylists();
-                                            resetPlaylistSelection();
-                                            handleDeduplicatePlaylists(targets);
-                                          }}
-                                        >
-                                          <CopyMinus className="mr-2 h-3.5 w-3.5" />
-                                          列表去重
-                                        </div>
-                                        <div className="border-t my-1" />
-                                        <div
-                                          className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer text-destructive"
-                                          onClick={() => {
-                                            setBatchMenuOpen(false);
-                                            handleBatchDeletePlaylists();
-                                          }}
-                                        >
-                                          <Trash2 className="mr-2 h-3.5 w-3.5" />
-                                          删除
-                                        </div>
-                                      </PopoverContent>
-                                    </Popover>
-                                    <Button
-                                      variant="ghost"
-                                      size="icon"
-                                      className="h-7 w-7"
-                                      aria-label="退出多选"
-                                      onClick={resetPlaylistSelection}
-                                    >
-                                      <Check className="w-4 h-4" />
-                                    </Button>
-                                  </div>
-                                </>
-                              )}
-                            </div>
-                          </div>
-
-                          <DndContext
-                            sensors={playlistSensors}
-                            collisionDetection={closestCenter}
-                            onDragStart={handlePlaylistDragStart}
-                            onDragEnd={handlePlaylistDragEnd}
-                            id="mine-playlist-dnd"
-                          >
-                            <SortableContext
-                              items={playlistIds}
-                              strategy={verticalListSortingStrategy}
-                              disabled={!canReorderPlaylists}
-                            >
-                              <div>
-                                {visiblePlaylists.map((playlist, index) => {
-                                  const itemNode = (
-                                    <MinePlaylistItem
-                                      key={playlist.id}
-                                      playlist={playlist}
-                                      index={index}
-                                      isCurrent={
-                                        contextId === `playlist-${playlist.id}`
-                                      }
-                                      isSelectionMode={isPlaylistSelectionMode}
-                                      isSelected={selectedPlaylistIds.has(
-                                        playlist.id
-                                      )}
-                                      isEditing={
-                                        editingPlaylistId === playlist.id
-                                      }
-                                      editingName={editingName}
-                                      playbackBadge={renderPlaybackBadge(
-                                        `playlist-${playlist.id}`
-                                      )}
-                                      onOpenMenu={() =>
-                                        setMenuPlaylist(playlist)
-                                      }
-                                      onSelect={() =>
-                                        onSelectPlaylist(playlist.id)
-                                      }
-                                      onToggleSelect={() =>
-                                        togglePlaylistSelect(playlist.id)
-                                      }
-                                      onLongPress={() => {
-                                        const paintSelected =
-                                          !selectedPlaylistIds.has(playlist.id);
-                                        setIsPlaylistSelectionMode(true);
-                                        setSelectedPlaylistIds((prev) => {
-                                          const next = new Set(prev);
-                                          if (paintSelected)
-                                            next.add(playlist.id);
-                                          else next.delete(playlist.id);
-                                          return next;
-                                        });
-                                        startDragSelect(
-                                          playlist.id,
-                                          paintSelected
-                                        );
-                                      }}
-                                      onPlayPlaylist={() =>
-                                        playPlaylist(
-                                          playlist.tracks.filter(
-                                            (track) => track.is_deleted !== true
-                                          ),
-                                          `playlist-${playlist.id}`
-                                        )
-                                      }
-                                      onEditingNameChange={setEditingName}
-                                      onCommitRename={() =>
-                                        handleRename(playlist.id)
-                                      }
-                                      onCancelRename={() => {
-                                        setEditingPlaylistId(null);
-                                        setEditingName("");
-                                      }}
-                                    />
-                                  );
-                                  return canReorderPlaylists ? (
-                                    <SortablePlaylistItem
-                                      key={playlist.id}
-                                      playlist={playlist}
-                                      enabled={canReorderPlaylists}
-                                    >
-                                      {itemNode}
-                                    </SortablePlaylistItem>
-                                  ) : (
-                                    itemNode
-                                  );
-                                })}
-                                {/* 上滑加载提示（自动加载，无需点击） */}
-                                {filteredPlaylists.length >
-                                  MINE_LIST_PAGE_SIZE && (
-                                  <div
-                                    ref={mineSentinelRef}
-                                    className="flex h-8 items-center justify-center text-xs text-muted-foreground/60 tracking-wide"
-                                  >
-                                    {mineHasMore ? "加载中..." : "没有更多了"}
-                                  </div>
+                                          <div
+                                            className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer"
+                                            onClick={handleMergeToNewPlaylist}
+                                          >
+                                            <FolderPlus className="mr-2 h-3.5 w-3.5" />
+                                            合并到新歌单
+                                          </div>
+                                          <div
+                                            className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer"
+                                            onClick={() => {
+                                              setBatchMenuOpen(false);
+                                              const targets =
+                                                getSelectedPlaylists();
+                                              resetPlaylistSelection();
+                                              handleDownloadPlaylists(targets);
+                                            }}
+                                          >
+                                            <Download className="mr-2 h-3.5 w-3.5" />
+                                            下载
+                                          </div>
+                                          <div
+                                            className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer"
+                                            onClick={() => {
+                                              setBatchMenuOpen(false);
+                                              handleAddPlaylistsToPlay(
+                                                getSelectedPlaylists()
+                                              );
+                                              resetPlaylistSelection();
+                                            }}
+                                          >
+                                            <Plus className="mr-2 h-3.5 w-3.5" />
+                                            添加到播放
+                                          </div>
+                                          <div
+                                            className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer"
+                                            onClick={() => {
+                                              setBatchMenuOpen(false);
+                                              setReplaceSourcePlaylists(
+                                                getSelectedPlaylists()
+                                              );
+                                              resetPlaylistSelection();
+                                            }}
+                                          >
+                                            <RefreshCw className="mr-2 h-3.5 w-3.5" />
+                                            替换音源
+                                          </div>
+                                          <div
+                                            className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer"
+                                            onClick={() => {
+                                              setBatchMenuOpen(false);
+                                              const targets =
+                                                getSelectedPlaylists();
+                                              resetPlaylistSelection();
+                                              handleDeduplicatePlaylists(
+                                                targets
+                                              );
+                                            }}
+                                          >
+                                            <CopyMinus className="mr-2 h-3.5 w-3.5" />
+                                            列表去重
+                                          </div>
+                                          <div className="border-t my-1" />
+                                          <div
+                                            className="flex items-center px-2 py-1.5 text-sm rounded-sm hover:bg-accent cursor-pointer text-destructive"
+                                            onClick={() => {
+                                              setBatchMenuOpen(false);
+                                              handleBatchDeletePlaylists();
+                                            }}
+                                          >
+                                            <Trash2 className="mr-2 h-3.5 w-3.5" />
+                                            删除
+                                          </div>
+                                        </PopoverContent>
+                                      </Popover>
+                                      <Button
+                                        variant="ghost"
+                                        size="icon"
+                                        className="h-7 w-7"
+                                        aria-label="退出多选"
+                                        onClick={resetPlaylistSelection}
+                                      >
+                                        <Check className="w-4 h-4" />
+                                      </Button>
+                                    </div>
+                                  </>
                                 )}
                               </div>
-                            </SortableContext>
-                            {typeof document !== "undefined" &&
-                              createPortal(
-                                <DragOverlay
-                                  modifiers={[
-                                    restrictToVerticalAxis,
-                                    restrictToWindowEdges,
-                                  ]}
-                                  dropAnimation={playlistDropAnimation}
-                                >
-                                  {activePlaylistDragId
-                                    ? (() => {
-                                        const dragPlaylist =
-                                          displayPlaylists.find(
-                                            (p) => p.id === activePlaylistDragId
+                            </div>
+
+                            <DndContext
+                              sensors={playlistSensors}
+                              collisionDetection={closestCenter}
+                              onDragStart={handlePlaylistDragStart}
+                              onDragEnd={handlePlaylistDragEnd}
+                              id="mine-playlist-dnd"
+                            >
+                              <SortableContext
+                                items={playlistIds}
+                                strategy={verticalListSortingStrategy}
+                                disabled={!canReorderPlaylists}
+                              >
+                                <div>
+                                  {visiblePlaylists.map((playlist, index) => {
+                                    const itemNode = (
+                                      <MinePlaylistItem
+                                        key={playlist.id}
+                                        playlist={playlist}
+                                        index={index}
+                                        isCurrent={
+                                          contextId ===
+                                          `playlist-${playlist.id}`
+                                        }
+                                        isSelectionMode={
+                                          isPlaylistSelectionMode
+                                        }
+                                        isSelected={selectedPlaylistIds.has(
+                                          playlist.id
+                                        )}
+                                        isEditing={
+                                          editingPlaylistId === playlist.id
+                                        }
+                                        editingName={editingName}
+                                        playbackBadge={renderPlaybackBadge(
+                                          `playlist-${playlist.id}`
+                                        )}
+                                        onOpenMenu={() =>
+                                          setMenuPlaylist(playlist)
+                                        }
+                                        onSelect={() =>
+                                          onSelectPlaylist(playlist.id)
+                                        }
+                                        onToggleSelect={() =>
+                                          togglePlaylistSelect(playlist.id)
+                                        }
+                                        onLongPress={() => {
+                                          const paintSelected =
+                                            !selectedPlaylistIds.has(
+                                              playlist.id
+                                            );
+                                          setIsPlaylistSelectionMode(true);
+                                          setSelectedPlaylistIds((prev) => {
+                                            const next = new Set(prev);
+                                            if (paintSelected)
+                                              next.add(playlist.id);
+                                            else next.delete(playlist.id);
+                                            return next;
+                                          });
+                                          startDragSelect(
+                                            playlist.id,
+                                            paintSelected
                                           );
-                                        if (!dragPlaylist) return null;
-                                        const dragIndex =
-                                          displayPlaylists.findIndex(
-                                            (p) => p.id === activePlaylistDragId
+                                        }}
+                                        onPlayPlaylist={() =>
+                                          playPlaylist(
+                                            playlist.tracks.filter(
+                                              (track) =>
+                                                track.is_deleted !== true
+                                            ),
+                                            `playlist-${playlist.id}`
+                                          )
+                                        }
+                                        onEditingNameChange={setEditingName}
+                                        onCommitRename={() =>
+                                          handleRename(playlist.id)
+                                        }
+                                        onCancelRename={() => {
+                                          setEditingPlaylistId(null);
+                                          setEditingName("");
+                                        }}
+                                      />
+                                    );
+                                    return canReorderPlaylists ? (
+                                      <SortablePlaylistItem
+                                        key={playlist.id}
+                                        playlist={playlist}
+                                        enabled={canReorderPlaylists}
+                                      >
+                                        {itemNode}
+                                      </SortablePlaylistItem>
+                                    ) : (
+                                      itemNode
+                                    );
+                                  })}
+                                  {/* 上滑加载提示（自动加载，无需点击） */}
+                                  {filteredPlaylists.length >
+                                    MINE_LIST_PAGE_SIZE && (
+                                    <div
+                                      ref={mineSentinelRef}
+                                      className="flex h-8 items-center justify-center text-xs text-muted-foreground/60 tracking-wide"
+                                    >
+                                      {mineHasMore ? "加载中..." : "没有更多了"}
+                                    </div>
+                                  )}
+                                </div>
+                              </SortableContext>
+                              {typeof document !== "undefined" &&
+                                createPortal(
+                                  <DragOverlay
+                                    modifiers={[
+                                      restrictToVerticalAxis,
+                                      restrictToWindowEdges,
+                                    ]}
+                                    dropAnimation={playlistDropAnimation}
+                                  >
+                                    {activePlaylistDragId
+                                      ? (() => {
+                                          const dragPlaylist =
+                                            displayPlaylists.find(
+                                              (p) =>
+                                                p.id === activePlaylistDragId
+                                            );
+                                          if (!dragPlaylist) return null;
+                                          const dragIndex =
+                                            displayPlaylists.findIndex(
+                                              (p) =>
+                                                p.id === activePlaylistDragId
+                                            );
+                                          return (
+                                            <MinePlaylistItem
+                                              playlist={dragPlaylist}
+                                              index={dragIndex}
+                                              isCurrent={
+                                                contextId ===
+                                                `playlist-${dragPlaylist.id}`
+                                              }
+                                              isSelectionMode={
+                                                isPlaylistSelectionMode
+                                              }
+                                              isSelected={selectedPlaylistIds.has(
+                                                dragPlaylist.id
+                                              )}
+                                              isEditing={false}
+                                              editingName=""
+                                              playbackBadge={renderPlaybackBadge(
+                                                `playlist-${dragPlaylist.id}`
+                                              )}
+                                              dragHandleProps={{
+                                                style: { cursor: "grabbing" },
+                                              }}
+                                              isSortable={true}
+                                              className="bg-background border rounded-md shadow-xl scale-105 ring-1 ring-primary/20 cursor-grabbing opacity-90"
+                                              onOpenMenu={() => {}}
+                                              onSelect={() => {}}
+                                              onToggleSelect={() => {}}
+                                              onLongPress={() => {}}
+                                              onPlayPlaylist={() => {}}
+                                              onEditingNameChange={() => {}}
+                                              onCommitRename={() => {}}
+                                              onCancelRename={() => {}}
+                                            />
                                           );
-                                        return (
-                                          <MinePlaylistItem
-                                            playlist={dragPlaylist}
-                                            index={dragIndex}
-                                            isCurrent={
-                                              contextId ===
-                                              `playlist-${dragPlaylist.id}`
-                                            }
-                                            isSelectionMode={
-                                              isPlaylistSelectionMode
-                                            }
-                                            isSelected={selectedPlaylistIds.has(
-                                              dragPlaylist.id
-                                            )}
-                                            isEditing={false}
-                                            editingName=""
-                                            playbackBadge={renderPlaybackBadge(
-                                              `playlist-${dragPlaylist.id}`
-                                            )}
-                                            dragHandleProps={{
-                                              style: { cursor: "grabbing" },
-                                            }}
-                                            isSortable={true}
-                                            className="bg-background border rounded-md shadow-xl scale-105 ring-1 ring-primary/20 cursor-grabbing opacity-90"
-                                            onOpenMenu={() => {}}
-                                            onSelect={() => {}}
-                                            onToggleSelect={() => {}}
-                                            onLongPress={() => {}}
-                                            onPlayPlaylist={() => {}}
-                                            onEditingNameChange={() => {}}
-                                            onCommitRename={() => {}}
-                                            onCancelRename={() => {}}
-                                          />
-                                        );
-                                      })()
-                                    : null}
-                                </DragOverlay>,
-                                document.body
-                              )}
-                          </DndContext>
-                        </>
+                                        })()
+                                      : null}
+                                  </DragOverlay>,
+                                  document.body
+                                )}
+                            </DndContext>
+                          </>
+                        )}
+                      </div>
+                      {mineBottomSpacerHeight > 0 && (
+                        <div
+                          aria-hidden
+                          className="shrink-0 pointer-events-none"
+                          style={{ height: mineBottomSpacerHeight }}
+                        />
                       )}
                     </div>
                   </div>
@@ -1891,6 +1922,7 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                       title="播放历史"
                       compactHeader
                       showInlineCover
+                      incrementalBatch={40}
                       tracks={history}
                       icon={<History className="h-8 w-8 text-primary/80" />}
                       onExternalReorder={(newOrder) =>

@@ -4,6 +4,7 @@ import { filterTracks } from "@/lib/utils/filter-tracks";
 import { MusicTrackList } from "./MusicTrackList";
 import { Input } from "@/components/ui/input";
 import { useState, useMemo, useRef, useCallback } from "react";
+import { useBottomOverlapSpacer } from "@/hooks/useBottomOverlapSpacer";
 import { cn } from "@/lib/utils";
 import { PlaylistOperations } from "./PlaylistOperations";
 import { MusicTrack } from "@/types/music";
@@ -82,6 +83,18 @@ export function FavoritesView({
     () => filterTracks(tracks, searchQuery),
     [tracks, searchQuery]
   );
+
+  const contentRef = useRef<HTMLDivElement>(null);
+  const bottomSpacerHeight = useBottomOverlapSpacer({
+    scrollRef,
+    contentRef,
+    itemCount: filteredTracks.length,
+    active: isPageActive,
+    lastItemSelector:
+      filteredTracks.length > 0
+        ? `[data-index="${filteredTracks.length - 1}"]`
+        : undefined,
+  });
 
   const handleDeduplicate = () => {
     const downloadStore = useDownloadStore.getState();
@@ -192,30 +205,40 @@ export function FavoritesView({
       <div
         ref={scrollRef}
         data-page-scroll=""
-        className="flex-1 min-h-0 overflow-y-auto overscroll-none scrollbar-hide pb-bottom-stack"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-none scrollbar-hide"
       >
-        <MusicTrackList
-          tracks={filteredTracks}
-          scrollContainerRef={scrollRef}
-          onPlay={(track) =>
-            onPlay(
-              track,
-              tracks.findIndex((t) => t.id === track.id)
-            )
-          }
-          currentTrackId={currentTrackId}
-          isPlaying={isPlaying}
-          playlistId="favorites"
-          onReorder={!searchQuery.trim() ? onReorder : undefined}
-          onRemove={handleRemove}
-          onBatchRemove={handleBatchRemove}
-          showInlineCover
-          showItemRemove={false}
-          preselectedIds={dedupeSelectedIds}
-          onSelectionModeChange={(active) => {
-            if (!active) setDedupeSelectedIds(undefined);
-          }}
-        />
+        <div ref={contentRef}>
+          <MusicTrackList
+            tracks={filteredTracks}
+            scrollContainerRef={scrollRef}
+            noBottomSpacer
+            onPlay={(track) =>
+              onPlay(
+                track,
+                tracks.findIndex((t) => t.id === track.id)
+              )
+            }
+            currentTrackId={currentTrackId}
+            isPlaying={isPlaying}
+            playlistId="favorites"
+            onReorder={!searchQuery.trim() ? onReorder : undefined}
+            onRemove={handleRemove}
+            onBatchRemove={handleBatchRemove}
+            showInlineCover
+            showItemRemove={false}
+            preselectedIds={dedupeSelectedIds}
+            onSelectionModeChange={(active) => {
+              if (!active) setDedupeSelectedIds(undefined);
+            }}
+          />
+        </div>
+        {bottomSpacerHeight > 0 && (
+          <div
+            aria-hidden
+            className="shrink-0 pointer-events-none"
+            style={{ height: bottomSpacerHeight }}
+          />
+        )}
       </div>
 
       <AddByUrlDrawer

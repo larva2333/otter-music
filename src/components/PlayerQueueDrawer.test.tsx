@@ -175,7 +175,8 @@ describe("PlayerQueueDrawer", () => {
     // 不使用 display:none (hidden)，避免浏览器重置 scrollTop 和 virtualizer 尺寸
     expect(queuePanel!.className).not.toContain("hidden");
     expect(historyPanel!.className).not.toContain("hidden");
-    expect(historyPanel!.className).toContain("invisible");
+    expect(queuePanel!.getAttribute("aria-hidden")).toBe("false");
+    expect(historyPanel!.getAttribute("aria-hidden")).toBe("true");
 
     const queueViewport = queuePanel!.querySelector(
       '[data-slot="scroll-area-viewport"]'
@@ -190,17 +191,85 @@ describe("PlayerQueueDrawer", () => {
 
     // 切到最近播放
     click(document.body.querySelector('[data-queue-tab="history"]')!);
-    expect(queuePanel!.className).toContain("invisible");
-    expect(historyPanel!.className).not.toContain("invisible");
+    expect(queuePanel!.getAttribute("aria-hidden")).toBe("true");
+    expect(historyPanel!.getAttribute("aria-hidden")).toBe("false");
     expect(queueViewport.scrollTop).toBe(240);
     expect(historyViewport.scrollTop).toBe(90);
 
     // 在最近播放滚动后切回播放列表
     historyViewport.scrollTop = 180;
     click(document.body.querySelector('[data-queue-tab="queue"]')!);
-    expect(queuePanel!.className).not.toContain("invisible");
-    expect(historyPanel!.className).toContain("invisible");
+    expect(queuePanel!.getAttribute("aria-hidden")).toBe("false");
+    expect(historyPanel!.getAttribute("aria-hidden")).toBe("true");
     expect(queueViewport.scrollTop).toBe(240);
     expect(historyViewport.scrollTop).toBe(180);
+  });
+
+  it("支持在播放列表与最近播放之间左右滑动切换", () => {
+    vi.useFakeTimers();
+    try {
+      renderDrawer();
+      click(document.querySelector("button")!);
+      act(() => {
+        vi.advanceTimersByTime(450);
+      });
+
+      const viewport = document.body.querySelector(
+        "[data-queue-viewport]"
+      ) as HTMLElement;
+      const queuePanel = document.body.querySelector(
+        '[data-queue-panel="queue"]'
+      ) as HTMLElement;
+      const historyPanel = document.body.querySelector(
+        '[data-queue-panel="history"]'
+      ) as HTMLElement;
+      Object.defineProperty(viewport, "clientWidth", {
+        value: 360,
+        configurable: true,
+      });
+
+      const swipe = (startX: number, endX: number) => {
+        const makeTouch = (x: number) =>
+          ({ clientX: x, clientY: 200 }) as Touch;
+        act(() => {
+          viewport.dispatchEvent(
+            new TouchEvent("touchstart", {
+              bubbles: true,
+              touches: [makeTouch(startX)],
+              changedTouches: [makeTouch(startX)],
+            })
+          );
+          viewport.dispatchEvent(
+            new TouchEvent("touchmove", {
+              bubbles: true,
+              cancelable: true,
+              touches: [makeTouch(endX)],
+              changedTouches: [makeTouch(endX)],
+            })
+          );
+          viewport.dispatchEvent(
+            new TouchEvent("touchend", {
+              bubbles: true,
+              changedTouches: [makeTouch(endX)],
+            })
+          );
+          vi.advanceTimersByTime(320);
+        });
+      };
+
+      expect(queuePanel.getAttribute("aria-hidden")).toBe("false");
+
+      // 左滑切到最近播放
+      swipe(260, 120);
+      expect(queuePanel.getAttribute("aria-hidden")).toBe("true");
+      expect(historyPanel.getAttribute("aria-hidden")).toBe("false");
+
+      // 右滑切回播放列表
+      swipe(100, 260);
+      expect(queuePanel.getAttribute("aria-hidden")).toBe("false");
+      expect(historyPanel.getAttribute("aria-hidden")).toBe("true");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

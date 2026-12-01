@@ -609,7 +609,7 @@ export function PlaylistMarket() {
   );
 
   return (
-    <div className="flex flex-col h-full bg-background/50 animate-in fade-in duration-500">
+    <div className="flex flex-col h-full bg-background/50">
       <header
         data-tap-top=""
         className="sticky top-0 z-20 shrink-0 bg-background border-b border-border/20 shadow-sm [contain:layout_style]"

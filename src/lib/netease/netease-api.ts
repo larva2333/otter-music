@@ -568,6 +568,10 @@ type RawSearchArtist = {
   name: string;
   picUrl?: string;
   img1v1Url?: string;
+  accountId?: number;
+  albumSize?: number;
+  musicSize?: number;
+  mvSize?: number;
 };
 
 export const mapSearchAlbums = (

@@ -202,11 +202,7 @@ function LyricLineScroller({
     <div
       ref={containerRef}
       data-testid="now-playing-lyric"
-      className={cn(
-        "relative flex-1 min-w-0 overflow-hidden whitespace-nowrap select-none",
-        overflowPx > 0 &&
-          "[-webkit-mask-image:linear-gradient(to_right,transparent_0%,black_6px,black_calc(100%-12px),transparent_100%)] [mask-image:linear-gradient(to_right,transparent_0%,black_6px,black_calc(100%-12px),transparent_100%)]"
-      )}
+      className="relative flex-1 min-w-0 overflow-hidden whitespace-nowrap select-none"
     >
       <div
         ref={contentRef}
@@ -236,7 +232,7 @@ function LyricLineScroller({
         ) : (
           <span
             className={cn(
-              "font-medium transition-colors duration-300 text-sm",
+              "font-medium transition-colors duration-150 text-sm",
               tinted && !lightTint ? "text-white" : "text-foreground"
             )}
           >
@@ -282,18 +278,6 @@ function bindGlobalDragListeners(
  * - 浅色有彩封面：取封面色相，压深至浓郁深色（L=24）配深色圆球，保持强烈反差；
  * - 无彩色封面 / 未开启封面背景：采用高反差中性前景（浅底墨黑 / 深底亮银），与播放按钮同系。
  */
-function getContrastIconColor(bg: string): string {
-  if (bg === "#ffffff") return "#0f172a";
-  if (bg === "#0f172a") return "#ffffff";
-  const match = bg.match(/\d+/g);
-  if (match && match.length >= 3) {
-    const [r, g, b] = match.map(Number);
-    const luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-    return luma >= 0.55 ? "#0f172a" : "#ffffff";
-  }
-  return "#ffffff";
-}
-
 function buildBottomProgressPalette(
   colors: SodaColors | null,
   lightTint: boolean,
@@ -452,10 +436,11 @@ export function MusicNowPlayingBar({
   const showLoading = useDelayedLoading(isLoading);
 
   const [controlsVisible, setControlsVisible] = useState(false);
-  const controlsVisibleRef = useRef(controlsVisible);
+  const showControls = !isPlaying || controlsVisible;
+  const showControlsRef = useRef(showControls);
   useEffect(() => {
-    controlsVisibleRef.current = controlsVisible;
-  }, [controlsVisible]);
+    showControlsRef.current = showControls;
+  }, [showControls]);
   const barRef = useRef<HTMLDivElement>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -474,9 +459,10 @@ export function MusicNowPlayingBar({
     }, AUTO_HIDE_CONTROLS_MS);
   }, [clearHideTimer]);
 
-  // 展开控制按钮后，3 秒内无任何操作自动收起恢复原状；同时点外部立即收起
+  // 播放中展开控制按钮后，3 秒内无任何操作自动收起恢复原状；同时点外部立即收起。
+  // 暂停时按钮常驻，不触发自动收起。
   useEffect(() => {
-    if (!controlsVisible) {
+    if (!isPlaying || !controlsVisible) {
       clearHideTimer();
       return;
     }
@@ -490,7 +476,7 @@ export function MusicNowPlayingBar({
       clearHideTimer();
       document.removeEventListener("pointerdown", handlePointerDown);
     };
-  }, [controlsVisible, scheduleAutoHide, clearHideTimer]);
+  }, [isPlaying, controlsVisible, scheduleAutoHide, clearHideTimer]);
 
   const currentTrack = queue[currentIndex] || null;
 
@@ -568,7 +554,12 @@ export function MusicNowPlayingBar({
   const dragTimeRef = useRef(0);
   const didSwipeRef = useRef(false);
   const lastTouchTimeRef = useRef(0);
+  const tapHandledAtRef = useRef(0);
   const swipeResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isPlayingRef = useRef(isPlaying);
+  useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
 
   const displayTime = isDragging ? dragTime : safeCurrentTime;
   const progress =
@@ -742,7 +733,12 @@ export function MusicNowPlayingBar({
   );
 
   const beginSwipeTracking = useCallback(
-    (startX: number, startY: number, isTouch: boolean) => {
+    (
+      startX: number,
+      startY: number,
+      isTouch: boolean,
+      startTarget: EventTarget | null = null
+    ) => {
       if (isTouch) {
         lastTouchTimeRef.current = Date.now();
         clearSwipeFlag();
@@ -752,6 +748,8 @@ export function MusicNowPlayingBar({
         clearSwipeFlag();
       }
       const startTime = safeCurrentTime;
+      const startAt = Date.now();
+      let moved = false;
       let dragging = false;
       let openedFullScreen = false;
       let cleanup = () => {};
@@ -760,6 +758,9 @@ export function MusicNowPlayingBar({
         if (openedFullScreen) return;
         const dx = clientX - startX;
         const dy = clientY - startY;
+        if (!moved && Math.hypot(dx, dy) >= SWIPE_THRESHOLD_PX) {
+          moved = true;
+        }
 
         if (!dragging) {
           // 纵向明显上滑：直接拉起全屏播放页
@@ -768,13 +769,12 @@ export function MusicNowPlayingBar({
             Math.abs(dy) > Math.abs(dx) * 1.2
           ) {
             openedFullScreen = true;
-            didSwipeRef.current = true;
             if (e.cancelable) e.preventDefault();
             clearHideTimer();
             setControlsVisible(false);
+            clearSwipeFlag();
             onOpenFullScreen?.();
             cleanup();
-            armSwipeClickSuppression();
             return;
           }
 
@@ -800,11 +800,37 @@ export function MusicNowPlayingBar({
       const onEnd = () => {
         if (isTouch) lastTouchTimeRef.current = Date.now();
         cleanup();
-        if (!dragging) return;
-        setIsDragging(false);
-        seek(dragTimeRef.current);
-        if (controlsVisibleRef.current) scheduleAutoHide();
-        armSwipeClickSuppression();
+        if (dragging) {
+          setIsDragging(false);
+          seek(dragTimeRef.current);
+          if (showControlsRef.current) scheduleAutoHide();
+          armSwipeClickSuppression();
+          return;
+        }
+        // 在 Android WebView 中，上滑后元素隐藏或边缘手势返回容易导致下一次轻点的 click 被吞；
+        // 触摸轻点直接在 touchend 响应，并屏蔽随后可能补发的 click 避免重复触发。
+        if (
+          isTouch &&
+          !openedFullScreen &&
+          !moved &&
+          Date.now() - startAt < 500
+        ) {
+          const targetEl = startTarget instanceof Element ? startTarget : null;
+          if (targetEl?.closest('[data-testid="now-playing-cover-toggle"]')) {
+            tapHandledAtRef.current = Date.now();
+            if (!isPlayingRef.current) setControlsVisible(false);
+            togglePlay();
+          } else if (
+            !targetEl?.closest(
+              "button, a, input, [data-queue-drawer-zone], [data-now-playing-progress-thumb]"
+            )
+          ) {
+            tapHandledAtRef.current = Date.now();
+            if (isPlayingRef.current) {
+              setControlsVisible((prev) => !prev);
+            }
+          }
+        }
       };
 
       cleanup = bindGlobalDragListeners(isTouch, onMove, onEnd);
@@ -818,6 +844,7 @@ export function MusicNowPlayingBar({
       safeDuration,
       scheduleAutoHide,
       seek,
+      togglePlay,
       updateProgressByDelta,
     ]
   );
@@ -860,7 +887,7 @@ export function MusicNowPlayingBar({
         cleanup();
         setIsDragging(false);
         if (moved) seek(dragTimeRef.current);
-        if (controlsVisibleRef.current) scheduleAutoHide();
+        if (showControlsRef.current) scheduleAutoHide();
         armSwipeClickSuppression();
       };
 
@@ -881,20 +908,11 @@ export function MusicNowPlayingBar({
   const timeText = `${formatMediaTime(displayTime)}/${formatMediaTime(safeDuration)}`;
   const useLightPlayButton = lightTint || (!tinted && !isDarkTheme);
 
-  const handleOpenPlayer = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation();
-      setControlsVisible(false);
-      onOpenFullScreen?.();
-    },
-    [onOpenFullScreen]
-  );
-
   if (!currentTrack) {
     return null; // 使用 null 替代 undefined 更符合 React 规范
   }
 
-  const progressExpanded = controlsVisible || isDragging;
+  const progressExpanded = showControls || isDragging;
 
   // 抽屉内容和列表按钮在 React 树里是 bar 的后代，触摸会冒泡到这里。
   // 只按 target 判断来源、跳过手势跟踪，绝不能用 stopPropagation ——
@@ -915,10 +933,14 @@ export function MusicNowPlayingBar({
             clearSwipeFlag();
           }
         }}
-        onClick={() => setControlsVisible((prev) => !prev)}
+        onClick={() => {
+          if (Date.now() - tapHandledAtRef.current < 450) return;
+          if (!isPlaying) return;
+          setControlsVisible((prev) => !prev);
+        }}
         onMouseDown={(e) => {
           if (isFromQueueDrawer(e.target)) return;
-          beginSwipeTracking(e.clientX, e.clientY, false);
+          beginSwipeTracking(e.clientX, e.clientY, false, e.target);
         }}
         onTouchStart={(e) => {
           if (isFromQueueDrawer(e.target)) return;
@@ -926,13 +948,14 @@ export function MusicNowPlayingBar({
             beginSwipeTracking(
               e.touches[0].clientX,
               e.touches[0].clientY,
-              true
+              true,
+              e.target
             );
           }
         }}
         // 胶囊必须是实色：半透明 / 磨砂会让滚动内容透上来，滑动时忽明忽暗
         className={cn(
-          "relative flex items-center transition-all duration-300 gap-2 px-2 py-1.5 rounded-full border border-transparent shadow-[0_2px_10px_rgba(15,46,66,0.10)] cursor-pointer select-none touch-none",
+          "relative flex items-center transition-all duration-150 gap-2 px-2 py-1.5 rounded-full border border-transparent shadow-[0_2px_10px_rgba(15,46,66,0.10)] cursor-pointer select-none touch-none",
           lightTint
             ? "border-black/5"
             : tinted
@@ -941,46 +964,56 @@ export function MusicNowPlayingBar({
         )}
         style={barStyle}
       >
-        {/* 左侧封面 / 唱片：单击直接进入全屏播放页 */}
+        {/* 左侧封面 / 唱片：单击切换播放或暂停；p-2 -m-2 扩大触控热区而不改变视觉尺寸 */}
         <button
           type="button"
-          onClick={handleOpenPlayer}
-          aria-label="打开播放页"
-          className={cn(
-            "relative z-10 shrink-0 overflow-hidden transition-all duration-300 focus:outline-none cursor-pointer",
-            coverStyle === "vinyl"
-              ? "rounded-full h-9 w-9"
-              : "rounded-md shadow-sm h-8 w-8"
-          )}
+          data-testid="now-playing-cover-toggle"
+          onClick={(e) => {
+            e.stopPropagation();
+            if (Date.now() - tapHandledAtRef.current < 450) return;
+            if (!isPlaying) setControlsVisible(false);
+            togglePlay();
+          }}
+          aria-label={isPlaying ? "暂停播放" : "开始播放"}
+          className="relative z-10 shrink-0 p-2 -m-2 flex items-center justify-center focus:outline-none cursor-pointer"
         >
-          {coverStyle === "vinyl" ? (
-            <VinylCover
-              src={coverUrl}
-              alt={currentTrack.name}
-              isPlaying={isPlaying}
-              className="h-full w-full"
-              iconClassName="h-3.5 w-3.5"
-              discColor={vinylColor}
-              showTonearm={false}
-            />
-          ) : (
-            <MusicCover
-              src={coverUrl}
-              alt={currentTrack.name}
-              className="w-full h-full"
-              iconClassName="h-4 w-4"
-            />
-          )}
+          <div
+            className={cn(
+              "overflow-hidden transition-all duration-150",
+              coverStyle === "vinyl"
+                ? "rounded-full h-9 w-9"
+                : "rounded-md shadow-sm h-8 w-8"
+            )}
+          >
+            {coverStyle === "vinyl" ? (
+              <VinylCover
+                src={coverUrl}
+                alt={currentTrack.name}
+                isPlaying={isPlaying}
+                className="h-full w-full"
+                iconClassName="h-3.5 w-3.5"
+                discColor={vinylColor}
+                showTonearm={false}
+              />
+            ) : (
+              <MusicCover
+                src={coverUrl}
+                alt={currentTrack.name}
+                className="w-full h-full"
+                iconClassName="h-4 w-4"
+              />
+            )}
+          </div>
         </button>
 
         {/* 中间区：默认态信息层与展开态按钮层叠加，切换时交叉淡入淡出 */}
         <div className="relative z-10 flex-1 min-w-0 h-9 flex items-center overflow-hidden">
           <div
-            aria-hidden={controlsVisible}
+            aria-hidden={showControls}
             data-testid="now-playing-info"
             className={cn(
               "absolute inset-0 flex items-center min-w-0 gap-1.5 ml-0.5 transition-opacity duration-200 ease-out",
-              controlsVisible ? "opacity-0 pointer-events-none" : "opacity-100"
+              showControls ? "opacity-0 pointer-events-none" : "opacity-100"
             )}
           >
             {showLyric ? (
@@ -990,7 +1023,7 @@ export function MusicNowPlayingBar({
                 duration={safeDuration}
                 lyricOffset={lyricOffset}
                 playing={isPlaying}
-                controlsVisible={controlsVisible}
+                controlsVisible={showControls}
                 isDragging={isDragging}
                 lightTint={lightTint}
                 tinted={tinted}
@@ -1002,13 +1035,13 @@ export function MusicNowPlayingBar({
                   speed={28}
                   gap={32}
                   pauseOnHover={false}
-                  play={!controlsVisible}
+                  play={!showControls}
                   fadeEdges
                   resetKey={`${currentTrack.id}:${currentTrack.name}:${currentTrack.artist.join(",")}`}
                 >
                   <span
                     className={cn(
-                      "font-medium transition-colors duration-300 text-sm",
+                      "font-medium transition-colors duration-150 text-sm",
                       tinted && !lightTint ? "text-white" : "text-foreground"
                     )}
                   >
@@ -1016,7 +1049,7 @@ export function MusicNowPlayingBar({
                   </span>
                   <span
                     className={cn(
-                      "ml-1.5 transition-colors duration-300 text-xs",
+                      "ml-1.5 transition-colors duration-150 text-xs",
                       lightTint
                         ? "text-foreground/60"
                         : tinted
@@ -1029,7 +1062,7 @@ export function MusicNowPlayingBar({
                 </Marquee>
                 <AudioOriginLabel
                   className={cn(
-                    "shrink-0 text-xs transition-colors duration-300",
+                    "shrink-0 text-xs transition-colors duration-150",
                     lightTint
                       ? "text-foreground/50"
                       : tinted
@@ -1042,7 +1075,7 @@ export function MusicNowPlayingBar({
             <span
               data-testid="now-playing-time"
               className={cn(
-                "ml-auto shrink-0 text-xs tabular-nums transition-colors duration-300",
+                "ml-auto shrink-0 text-xs tabular-nums transition-colors duration-150",
                 lightTint
                   ? "text-foreground/55"
                   : tinted
@@ -1055,17 +1088,17 @@ export function MusicNowPlayingBar({
           </div>
 
           <div
-            aria-hidden={!controlsVisible}
+            aria-hidden={!showControls}
             data-testid="now-playing-controls"
             className={cn(
               "absolute inset-0 flex items-center justify-center gap-5 transition-opacity duration-200 ease-out",
-              controlsVisible ? "opacity-100" : "opacity-0 pointer-events-none"
+              showControls ? "opacity-100" : "opacity-0 pointer-events-none"
             )}
           >
             <button
               type="button"
-              disabled={!controlsVisible}
-              tabIndex={controlsVisible ? 0 : -1}
+              disabled={!showControls}
+              tabIndex={showControls ? 0 : -1}
               className={cn(
                 "p-1.5 transition-colors focus:outline-none",
                 lightTint
@@ -1076,7 +1109,7 @@ export function MusicNowPlayingBar({
               )}
               onClick={(e) => {
                 e.stopPropagation();
-                scheduleAutoHide();
+                if (isPlaying) scheduleAutoHide();
                 skipToPrevious();
               }}
               aria-label="上一首"
@@ -1090,8 +1123,8 @@ export function MusicNowPlayingBar({
             {/* 实心圆形播放/暂停按钮：与全屏播放页保持一致 */}
             <button
               type="button"
-              disabled={!controlsVisible}
-              tabIndex={controlsVisible ? 0 : -1}
+              disabled={!showControls}
+              tabIndex={showControls ? 0 : -1}
               className={cn(
                 "flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-transform active:scale-95 focus:outline-none",
                 useLightPlayButton
@@ -1100,7 +1133,8 @@ export function MusicNowPlayingBar({
               )}
               onClick={(e) => {
                 e.stopPropagation();
-                scheduleAutoHide();
+                if (!isPlaying) setControlsVisible(false);
+                else scheduleAutoHide();
                 togglePlay();
               }}
               aria-label={isPlaying ? "暂停" : "播放"}
@@ -1114,8 +1148,8 @@ export function MusicNowPlayingBar({
 
             <button
               type="button"
-              disabled={!controlsVisible}
-              tabIndex={controlsVisible ? 0 : -1}
+              disabled={!showControls}
+              tabIndex={showControls ? 0 : -1}
               className={cn(
                 "p-1.5 transition-colors focus:outline-none",
                 lightTint
@@ -1126,7 +1160,7 @@ export function MusicNowPlayingBar({
               )}
               onClick={(e) => {
                 e.stopPropagation();
-                scheduleAutoHide();
+                if (isPlaying) scheduleAutoHide();
                 skipToNext();
               }}
               aria-label="下一首"
@@ -1194,85 +1228,81 @@ export function MusicNowPlayingBar({
             ref={progressTrackRef}
             data-testid="now-playing-progress-track"
             className={cn(
-              "relative w-full transition-[height] duration-200 ease-out",
-              progressExpanded ? "h-[2px]" : "h-[1px]"
+              "relative w-full transition-[height] duration-100 ease-out",
+              progressExpanded || showLoading ? "h-[2px]" : "h-[1px]"
             )}
           >
             <div
-              className="h-full w-full rounded-full overflow-hidden"
+              className="relative h-full w-full rounded-full overflow-hidden"
               style={{ backgroundColor: progressPalette.trackBg }}
             >
               <div
                 ref={progressFillRef}
                 data-testid="now-playing-progress"
-                className="h-full w-full origin-left rounded-full will-change-transform transition-transform duration-200 ease-out"
+                className={cn(
+                  "h-full w-full origin-left rounded-full will-change-transform transition-opacity duration-150",
+                  showLoading && "opacity-30"
+                )}
                 style={{
                   backgroundColor: progressPalette.fillBg,
                   transform: `scaleX(${progress / 100})`,
                 }}
               />
+              {showLoading && (
+                <div
+                  className="pointer-events-none absolute inset-y-0 left-0 overflow-hidden rounded-full"
+                  style={{ width: `${progress >= 3 ? progress : 100}%` }}
+                >
+                  <div
+                    role="status"
+                    aria-label="加载中"
+                    data-testid="now-playing-progress-loading"
+                    className="h-full w-full progress-douyin-loading"
+                    style={{ color: progressPalette.fillBg }}
+                  />
+                </div>
+              )}
             </div>
 
             {/* 进度头部小圆球：常驻显示以标示进度；展开后放大并启用 32×32 热区可直接按住拖拽 */}
             <div
               ref={progressThumbRef}
               aria-hidden
-              className="pointer-events-none absolute inset-0 will-change-transform transition-transform duration-200 ease-out"
+              className="pointer-events-none absolute inset-0 will-change-transform"
               style={{ transform: `translateX(${progress}%)` }}
             >
               <div
                 data-testid="now-playing-progress-thumb"
                 onMouseDown={(e) => {
-                  if (!controlsVisible) return;
+                  if (!showControls) return;
                   e.stopPropagation();
                   beginThumbDrag(e.clientX, false);
                 }}
                 onTouchStart={(e) => {
-                  if (!controlsVisible || !e.touches[0]) return;
+                  if (!showControls || !e.touches[0]) return;
                   e.stopPropagation();
                   beginThumbDrag(e.touches[0].clientX, true);
                 }}
                 onClick={(e) => {
-                  if (controlsVisibleRef.current) e.stopPropagation();
+                  if (showControlsRef.current) e.stopPropagation();
                 }}
                 className={cn(
                   "absolute left-0 top-1/2 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center opacity-100 transition-[opacity,transform] duration-200 ease-out touch-none",
-                  controlsVisible
+                  showControls
                     ? "pointer-events-auto cursor-grab active:cursor-grabbing"
                     : "pointer-events-none"
                 )}
               >
-                {showLoading ? (
-                  <div
-                    data-testid="now-playing-progress-loading"
-                    className="flex h-2.5 w-2.5 items-center justify-center rounded-full"
-                    style={{
-                      backgroundColor: progressPalette.thumbBg,
-                      boxShadow: progressPalette.thumbShadow,
-                    }}
-                  >
-                    <span
-                      role="status"
-                      aria-label="加载中"
-                      className="h-2 w-2 animate-spin rounded-full border-[1.5px] border-t-transparent"
-                      style={{
-                        borderColor: getContrastIconColor(progressPalette.thumbBg),
-                        borderTopColor: "transparent",
-                      }}
-                    />
-                  </div>
-                ) : (
-                  <div
-                    className={cn(
-                      "rounded-full transition-[width,height,transform] duration-150",
-                      progressExpanded ? "h-2.5 w-2.5" : "h-1.5 w-1.5"
-                    )}
-                    style={{
-                      backgroundColor: progressPalette.thumbBg,
-                      boxShadow: progressPalette.thumbShadow,
-                    }}
-                  />
-                )}
+                <div
+                  className={cn(
+                    "rounded-full transition-[width,height,transform] duration-150",
+                    progressExpanded ? "h-2.5 w-2.5" : "h-1.5 w-1.5"
+                  )}
+                  style={{
+                    backgroundColor: progressPalette.thumbBg,
+                    boxShadow: progressPalette.thumbShadow,
+                  }}
+                />
               </div>
             </div>
           </div>

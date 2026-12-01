@@ -93,6 +93,49 @@ function cancelFling(el: HTMLElement): void {
   flingLocks.set(el, { restore, timer });
 }
 
+/** smooth 回顶前先让合成线程提交一次 overflow:hidden 销毁惯性的等待时长（约 2~3 帧） */
+const SMOOTH_FLING_COMMIT_MS = 40;
+
+function scrollWithSmoothAfterKillingFling(el: HTMLElement): void {
+  const existing = flingLocks.get(el);
+  if (existing) releaseFlingLock(el);
+
+  const prevTop = el.scrollTop;
+  const previousOverflowY = el.style.overflowY;
+  // 必须跨过至少一次合成帧 Commit，WebView 合成线程才会真正销毁旧 fling 动量；
+  // 同一帧内改 hidden 再改回 auto 会被合成器合并，导致惯性继续把列表往下推。
+  el.style.overflowY = "hidden";
+  void el.offsetHeight;
+  el.scrollTop = prevTop;
+
+  const restoreAndScroll = () => {
+    window.clearTimeout(timer);
+    window.removeEventListener("pointerdown", onPointerDown, true);
+    flingLocks.delete(el);
+    el.style.overflowY = previousOverflowY;
+    el.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const onPointerDown = (event: Event) => {
+    if (el.contains(event.target as Node)) {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      flingLocks.delete(el);
+      el.style.overflowY = previousOverflowY;
+    }
+  };
+
+  window.addEventListener("pointerdown", onPointerDown, true);
+  const timer = window.setTimeout(restoreAndScroll, SMOOTH_FLING_COMMIT_MS);
+  flingLocks.set(el, {
+    timer,
+    restore: () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      el.style.overflowY = previousOverflowY;
+    },
+  });
+}
+
 /**
  * 把当前页面所有主滚动容器滚回顶部。
  *
@@ -119,22 +162,16 @@ export function scrollPageToTop(behavior: ScrollBehavior = "smooth"): boolean {
   // 先通知再滚动：订阅方此时读到的还是滚动前的 scrollTop
   scrollToTopListeners.forEach((listener) => listener());
 
-  targets.forEach((el) => el.scrollTo({ top: 0, behavior }));
+  if (behavior === "smooth") {
+    targets.forEach(scrollWithSmoothAfterKillingFling);
+  } else {
+    targets.forEach((el) => el.scrollTo({ top: 0, behavior }));
+    targets.forEach(cancelFling);
+  }
 
   // 浏览器（非 Capacitor WebView）里 document 自身也可能滚动，兜底一次
   if (windowMoved) {
     window.scrollTo({ top: 0, behavior });
-  }
-
-  /**
-   * 惯性滑动的页面点「回顶」时会失效：手势虽然结束了，滚动还在按惯性继续推进，
-   * 我们这一帧设成 0 之后，下一帧又被 fling 顶回去，看起来就是「点了没反应」，
-   * 或者到了顶部还在原地来回抖。
-   *
-   * 这里直接取消惯性（见 cancelFling）；平滑滚动时不这么做，会和动画抢位置。
-   */
-  if (behavior !== "smooth") {
-    targets.forEach(cancelFling);
   }
 
   return true;

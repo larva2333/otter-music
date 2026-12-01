@@ -3,7 +3,6 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
 import { formatMediaTime } from "@/lib/utils/music";
-import { SpinnerDots } from "@/components/ui/spinner-dots";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { useMusicStore } from "@/store/music-store";
 import { useShallow } from "zustand/react/shallow";
@@ -100,27 +99,46 @@ export function PlayerProgressBar({
         onTouchStart={(e) => handleStart(e.touches[0].clientX)}
       >
         <div className="relative w-full h-1.5 group-hover:h-2 transition-all rounded-full bg-white/20">
+          {showLoading && displayProgress < 3 && (
+            <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-full">
+              <div
+                role="status"
+                aria-label="加载中"
+                data-testid="player-progress-loading"
+                className="h-full w-full text-white progress-douyin-loading"
+              />
+            </div>
+          )}
           <div
             className={cn(
-              "absolute inset-y-0 left-0 bg-white rounded-full flex items-center justify-end player-progress-glow",
+              "absolute inset-y-0 left-0 rounded-full flex items-center justify-end player-progress-glow",
+              showLoading ? "bg-white/25" : "bg-white",
               !isDragging && "transition-all"
             )}
             style={{ width: `${displayProgress}%` }}
           >
-            {/* 拖拽/悬停时显示的小圆点指示器；缓冲中切成转圈 loading */}
+            {showLoading && displayProgress >= 3 && (
+              <div className="pointer-events-none absolute inset-0 overflow-hidden rounded-full">
+                <div
+                  role="status"
+                  aria-label="加载中"
+                  data-testid="player-progress-loading"
+                  className="h-full w-full text-white progress-douyin-loading"
+                />
+              </div>
+            )}
+            {/* 拖拽/悬停/缓冲时显示的小圆点指示器 */}
             <div
               data-testid="player-progress-thumb"
               className={cn(
-                "flex w-3 h-3 items-center justify-center bg-white rounded-full shadow-md translate-x-1.5 transition-opacity duration-200",
+                "relative z-10 flex w-3 h-3 items-center justify-center bg-white rounded-full shadow-md translate-x-1.5 transition-opacity duration-200",
                 showLoading
                   ? "opacity-100"
                   : isDragging
                     ? "opacity-100 scale-110"
                     : "opacity-0 group-hover:opacity-100"
               )}
-            >
-              {showLoading && <SpinnerDots className="h-full w-full" />}
-            </div>
+            />
           </div>
         </div>
       </div>

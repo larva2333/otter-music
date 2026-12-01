@@ -119,6 +119,8 @@ interface MusicTrackListProps {
    * 所以这个模式下一并禁用长按多选，用行尾菜单做单曲操作。
    */
   hideHeader?: boolean;
+  /** 不渲染末尾空占位行（外层已自带 pb-bottom-stack 时避免双重留白） */
+  noBottomSpacer?: boolean;
   /** 是否显示批量「替换音源」。本地音乐/离线歌单这类曲目没有可换的音源，传 false 隐藏入口 */
   showReplaceSource?: boolean;
   /** 紧凑行（播放列表这类纯队列视图用）：行内上下留白更小、估算行高更矮 */
@@ -194,6 +196,7 @@ export function MusicTrackList({
   showCover,
   showInlineCover,
   hideHeader,
+  noBottomSpacer = false,
   showReplaceSource = true,
   dense = true,
   incrementalBatch,
@@ -287,8 +290,8 @@ export function MusicTrackList({
   }, [incrementalBatch, displayTracks.length]);
 
   const trackIds = useMemo(
-    () => displayTracks.map((t) => t.id),
-    [displayTracks]
+    () => limitedTracks.map((t) => t.id),
+    [limitedTracks]
   );
 
   const handleDragStart = (event: DragStartEvent) => {
@@ -573,8 +576,16 @@ export function MusicTrackList({
     };
   }, [scrollContainerRef, tracks.length, hideHeader, dense, sortState.field]);
 
+  // 底部状态行：增量展示用内部 loadMoreLocal，服务端分页用外部 onLoadMore
+  const footerLoadMore = hasMoreLocal ? loadMoreLocal : onLoadMore;
+  const footerAuto = autoLoadMore || hasMoreLocal;
+  const footerHasMore = hasMoreLocal || !!hasMore;
+
   const virtualizer = useVirtualizer({
-    count: limitedTracks.length + 1,
+    count:
+      !footerLoadMore && noBottomSpacer
+        ? limitedTracks.length
+        : limitedTracks.length + 1,
     getScrollElement: () => scrollContainerRef?.current ?? internalRef.current,
     estimateSize: () => (dense ? 52 : ROW_HEIGHT),
     overscan: 8,
@@ -594,11 +605,6 @@ export function MusicTrackList({
     onLoadMore: hasMoreLocal ? loadMoreLocal : onLoadMore!,
   });
   // 首屏不足一屏时哨兵本就可见，observer 会触发；这里不再需要 scroll/contentKey 补检测
-
-  // 底部状态行：增量展示用内部 loadMoreLocal，服务端分页用外部 onLoadMore
-  const footerLoadMore = hasMoreLocal ? loadMoreLocal : onLoadMore;
-  const footerAuto = autoLoadMore || hasMoreLocal;
-  const footerHasMore = hasMoreLocal || !!hasMore;
 
   if (tracks.length === 0 && !loading) {
     return (

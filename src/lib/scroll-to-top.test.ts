@@ -124,37 +124,55 @@ describe("scrollPageToTop 取消滚动惯性", () => {
     expect(a.el.style.overflowY).toBe("auto");
   });
 
-  it("默认 smooth：回顶是动画而不是瞬移，且不锁 overflowY", () => {
-    const a = makeScrollContainer(800);
+  it("默认 smooth：先跨帧提交 overflow:hidden 杀掉惯性，再恢复并平滑回顶", () => {
+    vi.useFakeTimers();
+    try {
+      const a = makeScrollContainer(800);
 
-    scrollPageToTop();
-    expect(a.el.scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
-    expect(a.el.style.overflowY).toBe("");
+      scrollPageToTop();
+      expect(a.el.style.overflowY).toBe("hidden");
+      expect(a.el.scrollTo).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(40);
+      expect(a.el.style.overflowY).toBe("");
+      expect(a.el.scrollTo).toHaveBeenCalledWith({
+        top: 0,
+        behavior: "smooth",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("回顶前先通知订阅方，此时还能读到旧的 scrollTop", () => {
-    const container = makeScrollContainer(720);
-    let seen: number | null = null;
+    vi.useFakeTimers();
+    try {
+      const container = makeScrollContainer(720);
+      let seen: number | null = null;
 
-    const off = onPageScrollToTop(() => {
-      seen = container.getTop();
-    });
+      const off = onPageScrollToTop(() => {
+        seen = container.getTop();
+      });
 
-    scrollPageToTop();
+      scrollPageToTop();
+      vi.advanceTimersByTime(40);
 
-    expect(seen).toBe(720);
-    expect(container.getTop()).toBe(0);
+      expect(seen).toBe(720);
+      expect(container.getTop()).toBe(0);
 
-    // 已经在顶部时不会再通知
-    let notified = 0;
-    const off2 = onPageScrollToTop(() => {
-      notified += 1;
-    });
-    scrollPageToTop();
-    expect(notified).toBe(0);
+      // 已经在顶部时不会再通知
+      let notified = 0;
+      const off2 = onPageScrollToTop(() => {
+        notified += 1;
+      });
+      scrollPageToTop();
+      expect(notified).toBe(0);
 
-    off();
-    off2();
+      off();
+      off2();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -171,15 +189,21 @@ describe("installSystemScrollToTopBridge", () => {
   });
 
   it("收到系统的 window.scrollTo(0,0) 时把内层容器一起归零", () => {
-    const container = makeScrollContainer(900);
-    window.scrollTo = vi.fn();
-    const remove = installSystemScrollToTopBridge();
+    vi.useFakeTimers();
+    try {
+      const container = makeScrollContainer(900);
+      window.scrollTo = vi.fn();
+      const remove = installSystemScrollToTopBridge();
 
-    // 系统 loadUrl 注入的就是这个精确调用
-    window.scrollTo(0, 0);
+      // 系统 loadUrl 注入的就是这个精确调用
+      window.scrollTo(0, 0);
+      vi.advanceTimersByTime(40);
 
-    expect(container.getTop()).toBe(0);
-    remove();
+      expect(container.getTop()).toBe(0);
+      remove();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("非 (0,0) 的调用不触发", () => {

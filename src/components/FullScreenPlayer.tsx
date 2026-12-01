@@ -16,7 +16,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { MusicProviderFactory } from "@/lib/music-provider";
-import type { MusicSource } from "@/types/music";
+import type { MusicSource, MusicTrack } from "@/types/music";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/utils";
 import { LyricsPanel } from "./LyricsPanel";
@@ -25,7 +25,6 @@ import { MusicCover } from "./MusicCover";
 import { VinylCover } from "./VinylCover";
 import { CoverStyleMenu } from "./CoverStyleMenu";
 import { PlayerProgressBar } from "./PlayerProgressBar";
-import { MusicTrack } from "@/types/music";
 import {
   ChevronDown,
   Heart,
@@ -65,7 +64,6 @@ import { useCoverWhiteBands } from "@/hooks/useCoverWhiteBands";
 import { useLandscapeMode } from "@/hooks/useLandscapeMode";
 import { useExitLayer } from "@/hooks/useExitLayer";
 import { musicApi } from "@/lib/music-api";
-import { scrollPageToTop } from "@/lib/scroll-to-top";
 import {
   consumeSwipeArmCut,
   usePlayerSwipeGestures,
@@ -472,14 +470,7 @@ export function FullScreenPlayer({
    */
   const [lyricStyleOpen, setLyricStyleOpen] = useState(false);
   const [helpMenuOpen, setHelpMenuOpen] = useState(false);
-  const [lyricsSessionKey, setLyricsSessionKey] = useState(0);
   const { push: pushExitLayer, pop: popExitLayer } = useExitLayer();
-
-  useEffect(() => {
-    if (isFullScreen) {
-      setLyricsSessionKey((k) => k + 1);
-    }
-  }, [isFullScreen]);
 
   useEffect(() => {
     if (!helpMenuOpen) return;
@@ -515,7 +506,6 @@ export function FullScreenPlayer({
   };
 
   const {
-    handleShare,
     handleToggleLike,
     isCurrentTrackFavorite,
     trackInfoPressHandlers,
@@ -760,7 +750,7 @@ export function FullScreenPlayer({
         // 420ms + easeOutQuint：展开/收起都走同一条曲线，起步快、末尾缓，
         // 原 500ms ease-in-out 在 Android WebView 上收尾会"顿"一下再停住
         "fixed inset-0 z-50 transition-transform duration-[420ms] ease-[cubic-bezier(0.22,1,0.36,1)] flex flex-col select-none will-change-transform",
-        isFullScreen ? "translate-y-0" : "translate-y-full",
+        isFullScreen ? "translate-y-0" : "translate-y-full pointer-events-none",
         // 浅色底时整页的 white 语义反转成深色（见 global.css）
         isLightTone && "player-tone-light"
       )}
@@ -804,15 +794,11 @@ export function FullScreenPlayer({
             三格把整条盖住，热区反而一次都收不到点击）。只给左右两个角按钮
             自己加 relative z-10，让它们浮在热区之上。 */}
         {showLyrics && (
-          <button
-            type="button"
+          <div
             data-lyrics-scrolltop=""
+            data-tap-top=""
             aria-label="歌词回到顶部"
             className="absolute inset-x-0 top-[calc(1rem+var(--safe-area-top))] bottom-[-0.75rem] z-[5]"
-            onClick={(e) => {
-              e.stopPropagation();
-              scrollPageToTop();
-            }}
           />
         )}
         <div className="flex justify-start">
@@ -867,7 +853,10 @@ export function FullScreenPlayer({
                   <HelpCircle className="size-5" strokeWidth={1.5} />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-auto min-w-[7.5rem]">
+              <DropdownMenuContent
+                align="end"
+                className="w-auto min-w-[7.5rem]"
+              >
                 <DropdownMenuSub>
                   <DropdownMenuSubTrigger className="gap-1.5 text-xs focus:text-white data-[state=open]:text-white [&>svg]:!text-current">
                     <ImageIcon className="h-3.5 w-3.5 shrink-0" />
@@ -888,9 +877,12 @@ export function FullScreenPlayer({
                         className="text-xs"
                         onClick={async () => {
                           if (!currentTrack) return;
-                          const keyword = `${currentTrack.name} ${currentTrack.artist[0] ?? ""}`.trim();
+                          const keyword =
+                            `${currentTrack.name} ${currentTrack.artist[0] ?? ""}`.trim();
                           try {
-                            const provider = MusicProviderFactory.getProvider(src.id);
+                            const provider = MusicProviderFactory.getProvider(
+                              src.id
+                            );
                             const res = await provider.search(keyword, 1, 5);
                             const matched = res.items[0];
                             if (!matched) {
@@ -945,9 +937,12 @@ export function FullScreenPlayer({
                         className="text-xs"
                         onClick={async () => {
                           if (!currentTrack) return;
-                          const keyword = `${currentTrack.name} ${currentTrack.artist[0] ?? ""}`.trim();
+                          const keyword =
+                            `${currentTrack.name} ${currentTrack.artist[0] ?? ""}`.trim();
                           try {
-                            const provider = MusicProviderFactory.getProvider(src.id);
+                            const provider = MusicProviderFactory.getProvider(
+                              src.id
+                            );
                             const res = await provider.search(keyword, 1, 5);
                             const matched = res.items[0];
                             if (!matched) {
@@ -998,7 +993,7 @@ export function FullScreenPlayer({
        */}
       <div
         ref={gestureAreaRef}
-        className="flex-1 flex flex-col items-center justify-center px-2 relative z-10 overflow-hidden cursor-pointer"
+        className="flex-1 relative z-10 overflow-hidden cursor-pointer"
         {...swipe.handlers}
         onTouchStart={(e) => {
           swipe.handlers.onTouchStart(e);
@@ -1056,87 +1051,111 @@ export function FullScreenPlayer({
           setShowLyrics(!showLyrics);
         }}
       >
-        {showLyrics ? (
-          <div className="w-full h-full">
+        {/* 封面页与歌词页横向并排，歌词在屏外预加载并定位好当前行，切页时平滑滑动不跳变 */}
+        <div
+          className={cn(
+            "flex h-full w-full transition-transform duration-[340ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform",
+            showLyrics ? "-translate-x-full" : "translate-x-0"
+          )}
+        >
+          <div
+            aria-hidden={showLyrics}
+            className={cn(
+              "w-full h-full shrink-0 overflow-hidden flex flex-col items-center justify-center px-2",
+              showLyrics && "pointer-events-none"
+            )}
+          >
+            {showCover ? (
+              <div
+                ref={coverTransformRef}
+                title="长按修改播放风格"
+                className={cn(
+                  "relative aspect-square",
+                  // 黑胶的唱臂基座在盘外上方，不能被裁；盘面/封面各自已 rounded-full
+                  coverStyle === "vinyl"
+                    ? "overflow-visible"
+                    : "overflow-hidden"
+                )}
+                style={{
+                  width: coverPx
+                    ? `${coverPx}px`
+                    : `min(${coverSize}px, calc(100vw - 16px), 70svh)`,
+                  borderRadius: coverStyle === "vinyl" ? 0 : coverRadius,
+                  ...coverSlideStyle,
+                }}
+              >
+                {/* 1.02 的底噪裁边 + 检测到的白边裁切：部分平台封面原图自带纯白
+                    letterbox（上下各 ~4%），不裁就是一整圈白框贴在深色背景上 */}
+                {coverStyle === "vinyl" ? (
+                  <VinylCover
+                    src={coverUrl}
+                    alt={currentTrack?.name}
+                    isPlaying={isPlaying}
+                    // 切歌加载期间旧音轨暂停会把 isPlaying 翻成 false，如果这时把稳态角
+                    // 当「暂停」处理（-40°），唱臂会在落针动画结束的一瞬间被拽到半空。
+                    // 加载中仍然算「在放这张唱片」，稳住 -4°，让动画自己演完。
+                    isLoading={isLoading}
+                    onCoverReady={() => notifyArmReady("cover")}
+                    tonearmContainerStyle={tonearmCounterStyle}
+                    tonearmContainerRef={tonearmTransformRef}
+                    tonearmArmRef={tonearmArmRef}
+                    className="h-full w-full touch-none"
+                    imgStyle={{
+                      transform: `scale(${(1.02 * coverZoom).toFixed(4)})`,
+                    }}
+                    iconClassName="h-16 w-16 text-white/30"
+                    previewOpen={isCoverPreviewOpen}
+                    onPreviewOpenChange={setIsCoverPreviewOpen}
+                    crossfade
+                    discColor={vinylColor}
+                    onControlActivate={() => {
+                      // 骨架自己吞掉了 click（不再冒泡到内容区的分流里），
+                      // 所以这边的守卫要跟内容区那套保持一致，否则长按弹风格菜单、
+                      // 刚关菜单这些「补发的 click」会顺带把播放状态切了。
+                      if (consumeLongPressClick()) return;
+                      if (consumeMenuCloseClick()) return;
+                      if (isCoverPreviewOpen || isStyleMenuOpen) return;
+                      if (swipe.shouldSuppressClick()) return;
+                      // 触摸轻点已经在 touchend 处理过，这里只兜住补发的 click
+                      if (Date.now() - vinylTapAtRef.current < 700) return;
+                      togglePlay();
+                    }}
+                  />
+                ) : (
+                  <MusicCover
+                    src={coverUrl}
+                    alt={currentTrack?.name}
+                    className="h-full w-full object-cover dark select-none touch-none"
+                    imgStyle={{
+                      transform: `scale(${(1.02 * coverZoom).toFixed(4)})`,
+                    }}
+                    iconClassName="h-16 w-16 text-white/30"
+                    previewOpen={isCoverPreviewOpen}
+                    onPreviewOpenChange={setIsCoverPreviewOpen}
+                    crossfade
+                    onLoad={() => notifyArmReady("cover")}
+                  />
+                )}
+              </div>
+            ) : null}
+          </div>
+
+          <div
+            aria-hidden={!showLyrics}
+            className={cn(
+              "w-full h-full shrink-0 px-2",
+              !showLyrics && "pointer-events-none"
+            )}
+          >
             <LyricsPanel
-              key={lyricsSessionKey}
               track={currentTrack}
               active={isFullScreen}
+              visible={showLyrics}
               stylePanelOpen={lyricStyleOpen}
               onStylePanelOpenChange={setLyricStyleOpen}
             />
           </div>
-        ) : showCover ? (
-          <div
-            ref={coverTransformRef}
-            title="长按修改播放风格"
-            className={cn(
-              "relative aspect-square",
-              // 黑胶的唱臂基座在盘外上方，不能被裁；盘面/封面各自已 rounded-full
-              coverStyle === "vinyl" ? "overflow-visible" : "overflow-hidden"
-            )}
-            style={{
-              width: coverPx
-                ? `${coverPx}px`
-                : `min(${coverSize}px, calc(100vw - 16px), 70svh)`,
-              borderRadius: coverStyle === "vinyl" ? 0 : coverRadius,
-              ...coverSlideStyle,
-            }}
-          >
-            {/* 1.02 的底噪裁边 + 检测到的白边裁切：部分平台封面原图自带纯白
-                letterbox（上下各 ~4%），不裁就是一整圈白框贴在深色背景上 */}
-            {coverStyle === "vinyl" ? (
-              <VinylCover
-                src={coverUrl}
-                alt={currentTrack?.name}
-                isPlaying={isPlaying}
-                // 切歌加载期间旧音轨暂停会把 isPlaying 翻成 false，如果这时把稳态角
-                // 当「暂停」处理（-40°），唱臂会在落针动画结束的一瞬间被拽到半空。
-                // 加载中仍然算「在放这张唱片」，稳住 -4°，让动画自己演完。
-                isLoading={isLoading}
-                onCoverReady={() => notifyArmReady("cover")}
-                tonearmContainerStyle={tonearmCounterStyle}
-                tonearmContainerRef={tonearmTransformRef}
-                tonearmArmRef={tonearmArmRef}
-                className="h-full w-full touch-none"
-                imgStyle={{
-                  transform: `scale(${(1.02 * coverZoom).toFixed(4)})`,
-                }}
-                iconClassName="h-16 w-16 text-white/30"
-                previewOpen={isCoverPreviewOpen}
-                onPreviewOpenChange={setIsCoverPreviewOpen}
-                crossfade
-                discColor={vinylColor}
-                onControlActivate={() => {
-                  // 骨架自己吞掉了 click（不再冒泡到内容区的分流里），
-                  // 所以这边的守卫要跟内容区那套保持一致，否则长按弹风格菜单、
-                  // 刚关菜单这些「补发的 click」会顺带把播放状态切了。
-                  if (consumeLongPressClick()) return;
-                  if (consumeMenuCloseClick()) return;
-                  if (isCoverPreviewOpen || isStyleMenuOpen) return;
-                  if (swipe.shouldSuppressClick()) return;
-                  // 触摸轻点已经在 touchend 处理过，这里只兜住补发的 click
-                  if (Date.now() - vinylTapAtRef.current < 700) return;
-                  togglePlay();
-                }}
-              />
-            ) : (
-              <MusicCover
-                src={coverUrl}
-                alt={currentTrack?.name}
-                className="h-full w-full object-cover dark select-none touch-none"
-                imgStyle={{
-                  transform: `scale(${(1.02 * coverZoom).toFixed(4)})`,
-                }}
-                iconClassName="h-16 w-16 text-white/30"
-                previewOpen={isCoverPreviewOpen}
-                onPreviewOpenChange={setIsCoverPreviewOpen}
-                crossfade
-                onLoad={() => notifyArmReady("cover")}
-              />
-            )}
-          </div>
-        ) : null}
+        </div>
       </div>
 
       <div className="shrink-0 px-8 py-4 relative z-10">

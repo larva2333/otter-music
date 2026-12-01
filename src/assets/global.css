@@ -582,3 +582,40 @@
     animation: none;
   }
 }
+
+/* 抖音风格进度条加载动画：从原点向小球方向单向冲刺脉冲 */
+@keyframes progress-douyin-loading {
+  0% {
+    transform: translateX(-100%);
+    opacity: 0.25;
+  }
+  25% {
+    opacity: 1;
+  }
+  85% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateX(100%);
+    opacity: 0;
+  }
+}
+
+.progress-douyin-loading {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    currentColor 68%,
+    transparent 100%
+  );
+  animation: progress-douyin-loading 1.05s cubic-bezier(0.16, 1, 0.3, 1)
+    infinite;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-douyin-loading {
+    animation: none;
+    opacity: 0.65;
+  }
+}

@@ -225,7 +225,7 @@ export function LyricsPanel({
    */
   const [fastTime, setFastTime] = useState(currentTime);
   useEffect(() => {
-    if (!active) return;
+    if (!active || !visible) return;
     const audio = document.querySelector("audio");
     if (!audio) return;
 
@@ -233,17 +233,11 @@ export function LyricsPanel({
       setFastTime(audio.currentTime);
     });
 
-    let raf = 0;
-    let last = 0;
-    const tick = (now: number) => {
-      raf = requestAnimationFrame(tick);
-      if (now - last < 100) return;
-      last = now;
+    const timer = window.setInterval(() => {
       setFastTime(audio.currentTime);
-    };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
-  }, [active]);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [active, visible]);
 
   const effectiveTime = active ? fastTime : currentTime;
 

@@ -6,11 +6,18 @@ import { useDelayedLoading } from "./useDelayedLoading";
 describe("useDelayedLoading", () => {
   let container: HTMLDivElement;
   let root: Root;
-  let result: boolean;
 
   function Probe({ loading }: { loading: boolean }) {
-    result = useDelayedLoading(loading);
-    return null;
+    const visible = useDelayedLoading(loading);
+    return <div data-testid="probe" data-visible={String(visible)} />;
+  }
+
+  function isVisible() {
+    return (
+      container
+        .querySelector('[data-testid="probe"]')
+        ?.getAttribute("data-visible") === "true"
+    );
   }
 
   function render(loading: boolean) {
@@ -40,15 +47,15 @@ describe("useDelayedLoading", () => {
 
   it("短于 300ms 的缓冲不显示 loading", () => {
     render(false);
-    expect(result).toBe(false);
+    expect(isVisible()).toBe(false);
 
     rerender(true);
     act(() => vi.advanceTimersByTime(200));
-    expect(result).toBe(false);
+    expect(isVisible()).toBe(false);
 
     rerender(false);
     act(() => vi.advanceTimersByTime(200));
-    expect(result).toBe(false);
+    expect(isVisible()).toBe(false);
   });
 
   it("持续超过 300ms 才显示，加载完立即消失", () => {
@@ -56,12 +63,12 @@ describe("useDelayedLoading", () => {
     rerender(true);
 
     act(() => vi.advanceTimersByTime(299));
-    expect(result).toBe(false);
+    expect(isVisible()).toBe(false);
 
     act(() => vi.advanceTimersByTime(1));
-    expect(result).toBe(true);
+    expect(isVisible()).toBe(true);
 
     rerender(false);
-    expect(result).toBe(false);
+    expect(isVisible()).toBe(false);
   });
 });

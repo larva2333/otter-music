@@ -16,18 +16,19 @@ export function useAudioPlaybackControl(
 
     if (!isPlaying) {
       // 硬 pause 会截断解码器输出（一声 pop），系统音频通路的残留缓冲
-      // 听起来就是「尾音」。暂停也走 64ms 淡出，音量停在 0，
-      // 恢复播放时由 restoreVolume 同步写回。
-      fadeOutAndPause(audio);
+      // 听起来就是「尾音」。暂停走平滑淡出 + 静音排空后再 pause，
+      // 音量停在 0，恢复播放时由 restoreVolume 同步写回。
+      void fadeOutAndPause(audio);
       return;
     }
 
     if (isSwitchingTrackRef.current) return;
     if (!audio.src) return;
+    // 无论当前 audio.paused 与否都要先同步还原音量并作废进行中的淡出/排空：
+    // 若用户在淡出尚未 pause() 的窗口内立刻点恢复，必须打断旧淡出，
+    // 否则旧定时器会在几十毫秒后把音量压回 0 并暂停。
+    restoreVolume(audio, useMusicStore.getState().volume);
     if (audio.paused) {
-      // 起播前同步还原音量：上一轮暂停把 volume 留在了 0，淡出阶梯也可能还挂着，
-      // 不先写回就是「点了播放没声音」或者「开头半秒静音」
-      restoreVolume(audio, useMusicStore.getState().volume);
       audio.play().catch((e) => {
         logger.error("useAudioPlaybackControl", "Resume play failed", e);
         if (audio.paused) {

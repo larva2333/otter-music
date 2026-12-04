@@ -187,6 +187,7 @@ export function BilibiliArtistDetail({
       >
         <MusicTrackList
           tracks={filteredTracks}
+          noBottomSpacer
           onPlay={(track) => onPlay(track, activeTracks)}
           currentTrackId={currentTrackId}
           isPlaying={isPlaying}

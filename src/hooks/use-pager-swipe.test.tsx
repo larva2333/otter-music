@@ -11,6 +11,7 @@ import {
 interface TouchPoint {
   clientX: number;
   clientY: number;
+  identifier?: number;
 }
 
 const makeTouchEvent = (
@@ -18,9 +19,11 @@ const makeTouchEvent = (
   points: TouchPoint[],
   changed: TouchPoint[] = points
 ) => {
+  const withIds = (list: TouchPoint[]) =>
+    list.map((p, idx) => ({ identifier: p.identifier ?? idx, ...p }));
   const event = new Event(type, { bubbles: true, cancelable: true });
-  Object.defineProperty(event, "touches", { value: points });
-  Object.defineProperty(event, "changedTouches", { value: changed });
+  Object.defineProperty(event, "touches", { value: withIds(points) });
+  Object.defineProperty(event, "changedTouches", { value: withIds(changed) });
   return event;
 };
 
@@ -314,7 +317,7 @@ describe("usePagerSwipe 歌单页横向分页", () => {
         "mine",
         "next"
       );
-      expect(rootPager.dragRootBy).toHaveBeenCalledWith(-120);
+      expect(rootPager.dragRootBy).toHaveBeenCalledWith(-110);
       expect(rootPager.commitRootEdge).toHaveBeenCalledWith("mine", "next");
       expect(onEdge).not.toHaveBeenCalled();
     });
@@ -339,7 +342,7 @@ describe("usePagerSwipe 歌单页横向分页", () => {
         );
       });
 
-      expect(rootPager.dragRootBy).toHaveBeenCalledWith(-20);
+      expect(rootPager.dragRootBy).toHaveBeenCalledWith(-10);
       expect(rootPager.cancelRootDrag).toHaveBeenCalledWith(true);
       expect(rootPager.commitRootEdge).not.toHaveBeenCalled();
     });
@@ -416,6 +419,90 @@ describe("usePagerSwipe 歌单页横向分页", () => {
       rerender(3, false);
       expect(track?.style.transition).toBe("none");
       expect(track?.style.transform).toContain("-1200px");
+    });
+
+    it("翻页动画途中按压未过死区触发 options.index 提交时不应重开过渡抢轨道，滑回可正常回到原页", () => {
+      const rootPager = createMockRootPager();
+      const { viewport, track, onChange, rerender } = mountWithRoot(
+        { count: 4, index: 0, rootTab: "mine" },
+        rootPager
+      );
+
+      // 先从 0 滑到 1（进入 280ms 滑行动画，pendingChange=1 尚未到期）
+      gesture(viewport, [300, 200], [180, 200]);
+
+      // 立刻再次触摸准备滑回（按下触发 flushPendingChange -> onChange(1)）
+      act(() => {
+        viewport.dispatchEvent(
+          makeTouchEvent("touchstart", [
+            { identifier: 1, clientX: 80, clientY: 200 },
+          ])
+        );
+      });
+      expect(onChange).toHaveBeenCalledWith(1);
+      expect(track?.style.transition).toBe("none");
+
+      // 在手指还没动够 10px 锁轴前，外部 React 把 options.index 更新为 1
+      rerender(1);
+      // 手指依然按在屏幕上，useLayoutEffect 不得重新启动 280ms 过渡
+      expect(track?.style.transition).toBe("none");
+
+      // 紧接着向右滑回第 0 页
+      act(() => {
+        viewport.dispatchEvent(
+          makeTouchEvent("touchmove", [
+            { identifier: 1, clientX: 240, clientY: 200 },
+          ])
+        );
+        viewport.dispatchEvent(
+          makeTouchEvent(
+            "touchend",
+            [],
+            [{ identifier: 1, clientX: 240, clientY: 200 }]
+          )
+        );
+      });
+      expect(track?.style.transform).toBe("translate3d(0px, 0, 0)");
+
+      act(() => vi.advanceTimersByTime(300));
+      expect(onChange).toHaveBeenLastCalledWith(0);
+    });
+
+    it("touchstart 冻结外层根轨道过渡后若转入页内子 Tab 滑动，应立即归位根轨道", () => {
+      const rootPager = createMockRootPager({
+        getRootDragOffset: vi.fn(() => 80),
+      });
+      const { viewport, onChange } = mountWithRoot(
+        { count: 3, index: 0, rootTab: "mine" },
+        rootPager
+      );
+
+      act(() => {
+        viewport.dispatchEvent(
+          makeTouchEvent("touchstart", [
+            { identifier: 1, clientX: 300, clientY: 200 },
+          ])
+        );
+        // 向左滑动进入子 Tab 1（!isEdge）
+        viewport.dispatchEvent(
+          makeTouchEvent("touchmove", [
+            { identifier: 1, clientX: 160, clientY: 200 },
+          ])
+        );
+      });
+
+      expect(rootPager.cancelRootDrag).toHaveBeenCalledWith(true);
+      act(() => {
+        viewport.dispatchEvent(
+          makeTouchEvent(
+            "touchend",
+            [],
+            [{ identifier: 1, clientX: 160, clientY: 200 }]
+          )
+        );
+      });
+      act(() => vi.advanceTimersByTime(300));
+      expect(onChange).toHaveBeenCalledWith(1);
     });
 
     it("悬浮播放条上下保护带内侧滑不触发页面切换，正文中可正常侧滑", () => {
@@ -514,6 +601,140 @@ describe("usePagerSwipe 歌单页横向分页", () => {
       } finally {
         bar.remove();
       }
+    });
+  });
+
+  describe("多指触控防护（防卡在两页中间）", () => {
+    it("横向滑动中途第二根手指轻点再抬起，主手指继续滑动并松手应正常切到下一页", () => {
+      const onChange = vi.fn();
+      const { viewport, track } = mount(0, onChange);
+      const p1Start = { identifier: 1, clientX: 320, clientY: 200 };
+      const p1Mid = { identifier: 1, clientX: 280, clientY: 200 };
+      const p2Tap = { identifier: 2, clientX: 100, clientY: 400 };
+      const p1End = { identifier: 1, clientX: 160, clientY: 200 };
+
+      act(() => {
+        viewport.dispatchEvent(makeTouchEvent("touchstart", [p1Start]));
+        viewport.dispatchEvent(makeTouchEvent("touchmove", [p1Mid]));
+        // 另一根手指轻点一下再松开
+        viewport.dispatchEvent(
+          makeTouchEvent("touchstart", [p1Mid, p2Tap], [p2Tap])
+        );
+        viewport.dispatchEvent(makeTouchEvent("touchend", [p1Mid], [p2Tap]));
+        // 次指抬起后主手指继续拉过阈值并松开
+        viewport.dispatchEvent(makeTouchEvent("touchmove", [p1End]));
+        viewport.dispatchEvent(makeTouchEvent("touchend", [], [p1End]));
+      });
+
+      expect(track.style.transform).toBe("translate3d(-400px, 0, 0)");
+      act(() => vi.advanceTimersByTime(300));
+      expect(onChange).toHaveBeenCalledWith(1);
+    });
+
+    it("第二根手指按住未松、主手指先抬起时也应立即结算切页而不是卡在中间", () => {
+      const onChange = vi.fn();
+      const { viewport, track } = mount(0, onChange);
+      const p1Start = { identifier: 1, clientX: 320, clientY: 200 };
+      const p1Move = { identifier: 1, clientX: 180, clientY: 200 };
+      const p2Hold = { identifier: 2, clientX: 80, clientY: 380 };
+
+      act(() => {
+        viewport.dispatchEvent(makeTouchEvent("touchstart", [p1Start]));
+        viewport.dispatchEvent(makeTouchEvent("touchmove", [p1Move]));
+        viewport.dispatchEvent(
+          makeTouchEvent("touchstart", [p1Move, p2Hold], [p2Hold])
+        );
+        // 主手指先离开屏幕，此时 touches 里仍剩第二根手指
+        viewport.dispatchEvent(makeTouchEvent("touchend", [p2Hold], [p1Move]));
+      });
+
+      expect(track.style.transform).toBe("translate3d(-400px, 0, 0)");
+      act(() => vi.advanceTimersByTime(300));
+      expect(onChange).toHaveBeenCalledWith(1);
+    });
+  });
+
+  describe("起手平滑与在途动画冻结", () => {
+    it("越过 10px 锁轴阈值第一帧应扣除死区从平滑偏移起滑，不直接跳出全量距离", () => {
+      const { viewport, track } = mount(0);
+      act(() => {
+        viewport.dispatchEvent(
+          makeTouchEvent("touchstart", [
+            { identifier: 1, clientX: 300, clientY: 200 },
+          ])
+        );
+        // 第一个越过 10px 锁轴阈值的 touchmove（-12px）应平滑扣除 10px 死区，只偏移 -2px
+        viewport.dispatchEvent(
+          makeTouchEvent("touchmove", [
+            { identifier: 1, clientX: 288, clientY: 200 },
+          ])
+        );
+      });
+      expect(track.style.transform).toBe("translate3d(-2px, 0, 0)");
+    });
+
+    it("翻页滑行动画途中再次触摸接手时应在 touchstart 即刻冻结 transition，避免先跑再回跳", () => {
+      const { viewport, track } = mount(0);
+      gesture(viewport, [300, 200], [180, 200]);
+      // 此时处于 280ms 翻页滑行过渡期
+      expect(track.style.transition).not.toBe("none");
+
+      act(() => {
+        viewport.dispatchEvent(
+          makeTouchEvent("touchstart", [
+            { identifier: 1, clientX: 280, clientY: 200 },
+          ])
+        );
+      });
+      // 按下瞬间即冻结过渡动画，不拖到 10px 锁轴后才停
+      expect(track.style.transition).toBe("none");
+    });
+
+    it("边缘轻触一指未滑时另一指按上并接管滑动，或第一指先松手，留存手指不断触可正常翻页", () => {
+      const onChange = vi.fn();
+      const { viewport, track } = mount(0, onChange);
+      const palm = { identifier: 1, clientX: 20, clientY: 500 };
+      const swipeStart = { identifier: 2, clientX: 320, clientY: 200 };
+      const swipeEnd = { identifier: 2, clientX: 160, clientY: 200 };
+
+      act(() => {
+        // 掌心/一指先轻搭屏幕，第二指直接按上准备滑，随后掌心抬起，第二指继续横滑
+        viewport.dispatchEvent(makeTouchEvent("touchstart", [palm]));
+        viewport.dispatchEvent(
+          makeTouchEvent("touchstart", [palm, swipeStart], [swipeStart])
+        );
+        viewport.dispatchEvent(
+          makeTouchEvent("touchmove", [palm, swipeEnd], [swipeEnd])
+        );
+        viewport.dispatchEvent(makeTouchEvent("touchend", [palm], [swipeEnd]));
+      });
+
+      expect(track.style.transform).toBe("translate3d(-400px, 0, 0)");
+      act(() => vi.advanceTimersByTime(300));
+      expect(onChange).toHaveBeenCalledWith(1);
+    });
+
+    it("动画途中只轻点不滑动即松手时，应恢复过渡动画归位而不卡在半路", () => {
+      const { viewport, track } = mount(0);
+      gesture(viewport, [300, 200], [180, 200]);
+
+      act(() => {
+        viewport.dispatchEvent(
+          makeTouchEvent("touchstart", [
+            { identifier: 1, clientX: 280, clientY: 200 },
+          ])
+        );
+        expect(track.style.transition).toBe("none");
+        viewport.dispatchEvent(
+          makeTouchEvent(
+            "touchend",
+            [],
+            [{ identifier: 1, clientX: 280, clientY: 200 }]
+          )
+        );
+      });
+
+      expect(track.style.transition).not.toBe("none");
     });
   });
 });

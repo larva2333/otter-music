@@ -49,8 +49,8 @@ export function MusicLayout({
       {/* Main Content
           键盘弹出时 tab bar 被 --kb-lift 移到键盘后面（屏幕外），但它在 flex 流里
           仍占着自己那点高度，把内容区顶短、底部露出一条 window 背景色的白条。
-          用负 margin-bottom 把这段占位抵消掉，内容区就能一直铺到键盘上沿。 */}
-      <div className="flex-1 min-h-0 relative -mb-[var(--kb-bar-h,0px)] pb-[var(--kb-pad,0px)]">
+          用负 margin-bottom 把这段占位抵消掉，内容区直接透明铺到键盘上沿。 */}
+      <div className="flex-1 min-h-0 relative -mb-[var(--kb-bar-h,0px)]">
         <div
           data-page-scroll={isTab ? undefined : ""}
           // tab 页由 RootTabPager 各自维护独立纵向滚动区，外层只做视口裁剪；
@@ -101,11 +101,12 @@ export function MusicLayout({
       </div>
 
       {/* 二级页没有 tab bar 底板，胶囊两侧会露出滚动内容；补一层底部羽化，
-          保证文字在胶囊附近渐隐，而不是硬切到胶囊边缘 */}
+          保证文字在胶囊附近渐隐，而不是硬切到胶囊边缘；键盘弹出时彻底透明避免遮挡 */}
       {!isTab && !hidePlayer && (
         <div
           aria-hidden
           className="pointer-events-none absolute inset-x-0 bottom-0 z-40 h-[calc(var(--safe-area-bottom)+76px)] translate-y-[var(--kb-lift,0px)] bg-background [-webkit-mask-image:linear-gradient(to_bottom,transparent_0px,black_32px)] [mask-image:linear-gradient(to_bottom,transparent_0px,black_32px)]"
+          style={{ opacity: "var(--kb-scrim-opacity, 1)" }}
         />
       )}
 
@@ -128,6 +129,7 @@ export function MusicLayout({
                   // 顶部 48px 从全透明渐到实色，所以"分界"正好落在胶囊中线附近的这段渐变里
                   "h-[calc(var(--now-playing-safe-height)+75px)] [-webkit-mask-image:linear-gradient(to_bottom,transparent_0px,black_48px)] [mask-image:linear-gradient(to_bottom,transparent_0px,black_48px)]"
             )}
+            style={{ opacity: "var(--kb-scrim-opacity, 1)" }}
           />
           <div className="relative">{tabBar}</div>
         </div>

@@ -37,20 +37,19 @@ export const PlaylistGrid = memo(function PlaylistGrid({
       {list.map((item, index) => (
         <div
           key={item.id}
-          className="group flex flex-col gap-2.5 transition-all hover:translate-y-[-4px]"
+          className="group flex flex-col gap-2.5"
           onClick={() => onClick(item.id)}
         >
-          <div className="relative aspect-square rounded-md overflow-hidden shadow-md ring-1 ring-black/5 hover:shadow-xl transition-shadow cursor-pointer bg-muted">
+          <div className="relative aspect-square rounded-md overflow-hidden shadow-sm ring-1 ring-black/5 cursor-pointer bg-muted">
             <CachedImage
               src={item.coverUrl}
               alt={item.name}
               size={COVER_SIZE}
               shimmerDelay={shimmerDelay(index)}
-              className="transition-transform duration-500 group-hover:scale-110"
             />
           </div>
           <div className="px-0.5">
-            <h3 className="text-sm font-medium leading-snug line-clamp-2 text-foreground/80 group-hover:text-primary transition-colors cursor-pointer">
+            <h3 className="text-sm font-medium leading-snug line-clamp-2 text-foreground/80 group-hover:text-primary cursor-pointer">
               {t2s(item.name)}
             </h3>
           </div>

@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import {
+  AXIS_LOCK_DISTANCE,
+  clampEdgeOffset,
+  findTouchById,
   isDragSelecting,
   isInsideHorizontalScroller,
   isInsideNowPlayingSwipeGuard,
@@ -9,11 +12,11 @@ import {
 import { useRootPager, type RootTabId } from "./use-root-pager";
 
 /** 触发翻页的最小水平位移（px） */
-const SWIPE_THRESHOLD = 56;
+export const SWIPE_THRESHOLD = 56;
 /** 快速轻扫的最小位移（px） */
-const FLING_DISTANCE = 40;
+export const FLING_DISTANCE = 40;
 /** 快速轻扫的时长上限（ms） */
-const FLING_DURATION = 260;
+export const FLING_DURATION = 260;
 /** 无根级容器兜底时，边缘拖拽的阻尼 */
 const EDGE_DAMPING = 0.6;
 /** 内容轨道归位 / 翻页过渡（ms） */
@@ -90,21 +93,19 @@ export function usePagerSwipe(
 ) {
   const rootPager = useRootPager();
   const rootPagerRef = useRef(rootPager);
-  useEffect(() => {
-    rootPagerRef.current = rootPager;
-  }, [rootPager]);
-
   const latest = useRef(options);
-  useEffect(() => {
+  useLayoutEffect(() => {
+    rootPagerRef.current = rootPager;
     latest.current = options;
   });
 
   const indexRef = useRef(options.index);
-  useEffect(() => {
+  useLayoutEffect(() => {
     indexRef.current = options.index;
   }, [options.index]);
 
   const draggingRef = useRef(false);
+  const touchActiveRef = useRef(false);
   const widthRef = useRef(0);
   const trackAnimatingUntilRef = useRef(0);
   const changeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -161,11 +162,10 @@ export function usePagerSwipe(
       if (measured > 0) widthRef.current = measured;
       const width = measured || window.innerWidth;
       if (!width) return;
-      if (draggingRef.current) return;
-      const animate =
-        !firstPositionRef.current && latest.current.isPageActive !== false;
+      if (draggingRef.current || touchActiveRef.current) return;
       firstPositionRef.current = false;
-      applyTrack(track, trackBase(indexRef.current, width), animate);
+      // 尺寸变化或挂载同步对齐直接落位，避免误播 280ms 过渡撞上用户紧随其后的手滑起手
+      applyTrack(track, trackBase(indexRef.current, width), false);
       applyStage(stageRef?.current, 0, false);
     };
 
@@ -180,7 +180,13 @@ export function usePagerSwipe(
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
     const track = trackRef?.current;
-    if (!viewport || !track || draggingRef.current || options.enabled === false)
+    if (
+      !viewport ||
+      !track ||
+      draggingRef.current ||
+      touchActiveRef.current ||
+      options.enabled === false
+    )
       return;
     const measured = viewport.clientWidth;
     if (measured > 0) widthRef.current = measured;
@@ -206,9 +212,14 @@ export function usePagerSwipe(
     if (!viewport || options.enabled === false) return;
 
     let tracking = false;
+    let activeTouchId: number | null = null;
+    let lastClientX = 0;
     let axis: "none" | "x" | "y" = "none";
     let startX = 0;
     let startY = 0;
+    let lockOriginDx = 0;
+    let frozeTrack = false;
+    let frozeRoot = false;
     let startAt = 0;
     let width = 0;
     let trackStart = 0;
@@ -257,20 +268,47 @@ export function usePagerSwipe(
 
     const handleStart = (event: TouchEvent) => {
       if (latest.current.enabled === false) {
+        if (tracking && axis === "x") resetVisual(true);
         tracking = false;
+        touchActiveRef.current = false;
+        activeTouchId = null;
         return;
       }
-      if (event.touches.length !== 1 || isDragSelecting()) {
+      if (isDragSelecting()) {
+        if (tracking && axis === "x") resetVisual(true);
         tracking = false;
+        touchActiveRef.current = false;
+        activeTouchId = null;
         return;
       }
-      const touch = event.touches[0];
+      // 已经在横向拖拽中且当前主手指仍在屏幕上时，忽略其他手指的新增触碰，
+      // 防止第二指轻点把 tracking 置 false 后轨道卡在两页中间；
+      // 尚未锁轴（axis === "none"）时允许切换到新落下的手指，避免边缘微触导致滑不动。
+      if (tracking) {
+        if (
+          axis === "x" &&
+          event.touches.length > 1 &&
+          findTouchById(event.touches, activeTouchId)
+        ) {
+          return;
+        }
+        if (axis === "x") resetVisual(true);
+        tracking = false;
+        touchActiveRef.current = false;
+        activeTouchId = null;
+      }
+      if (event.touches.length === 0) return;
+      if (event.touches.length !== 1 && event.changedTouches.length === 0)
+        return;
+      const touch =
+        event.touches.length === 1
+          ? event.touches[0]
+          : (event.changedTouches[0] ?? event.touches[0]);
       const target = (touch.target ?? event.target) as Element | null;
       if (
         isTextInputTarget(target) ||
         isInsideNowPlayingSwipeGuard(touch.clientY, target)
       ) {
-        tracking = false;
         return;
       }
 
@@ -278,9 +316,15 @@ export function usePagerSwipe(
       flushPendingChange();
 
       tracking = true;
+      touchActiveRef.current = true;
+      activeTouchId = touch.identifier;
       axis = "none";
       startX = touch.clientX;
+      lastClientX = touch.clientX;
       startY = touch.clientY;
+      lockOriginDx = 0;
+      frozeTrack = false;
+      frozeRoot = false;
       startAt = Date.now();
       touchTarget = target;
       width =
@@ -288,13 +332,23 @@ export function usePagerSwipe(
       if (viewport.clientWidth > 0) widthRef.current = viewport.clientWidth;
       const track = trackRef?.current;
       const animating = Date.now() < trackAnimatingUntilRef.current;
-      trackStart =
-        track && animating
-          ? readTranslateX(track)
-          : trackBase(indexRef.current, width);
-      stageStart = stageRef?.current ? readTranslateX(stageRef.current) : 0;
+      if (track && animating) {
+        // 先点/先滑后立刻再接手滑动时，在 touchstart 瞬间即冻住在途 CSS transition，
+        // 避免等待 10px 锁轴期间动画继续飘走导致锁轴帧剧烈回跳抖动。
+        trackStart = readTranslateX(track);
+        applyTrack(track, trackStart, false);
+        frozeTrack = true;
+      } else {
+        trackStart = trackBase(indexRef.current, width);
+      }
+      const stage = stageRef?.current;
+      stageStart = stage ? readTranslateX(stage) : 0;
+      if (stage && stageStart !== 0) {
+        applyStage(stage, stageStart, false);
+      }
       const rp = rootPagerRef.current;
       rootDragStart = rp && latest.current.rootTab ? rp.getRootDragOffset() : 0;
+      if (rootDragStart !== 0) frozeRoot = true;
       edgeActive = false;
       wasEdge = false;
       usedRootEdge = false;
@@ -306,11 +360,27 @@ export function usePagerSwipe(
       if (!tracking) return;
       if (isDragSelecting() || latest.current.enabled === false) {
         tracking = false;
+        touchActiveRef.current = false;
+        activeTouchId = null;
         if (axis === "x") resetVisual(true);
+        else resumeFrozenIfNeeded();
         return;
       }
-      const touch = event.touches[0];
-      if (!touch) return;
+      const touch =
+        findTouchById(event.touches, activeTouchId) ??
+        (event.touches.length === 1 ? event.touches[0] : null);
+      if (!touch) {
+        // 多指下若主手指已不在 touches，留给 touchend/兜底归位，避免画面悬浮卡住
+        if (event.touches.length === 0) {
+          tracking = false;
+          touchActiveRef.current = false;
+          activeTouchId = null;
+          if (axis === "x") resetVisual(true);
+          else resumeFrozenIfNeeded();
+        }
+        return;
+      }
+      lastClientX = touch.clientX;
       const dx = touch.clientX - startX;
       const dy = touch.clientY - startY;
 
@@ -319,24 +389,34 @@ export function usePagerSwipe(
         if (axis === "none") return;
         if (axis === "y") {
           tracking = false;
+          touchActiveRef.current = false;
+          activeTouchId = null;
+          resumeFrozenIfNeeded();
           return;
         }
         // 只在横向锁定时查一次内部横向滚动容器，避免点击和纵滑时触发强制布局
         if (isInsideHorizontalScroller(touchTarget, viewport)) {
           tracking = false;
+          touchActiveRef.current = false;
+          activeTouchId = null;
           axis = "none";
+          resumeFrozenIfNeeded();
           return;
         }
         draggingRef.current = true;
         trackAnimatingUntilRef.current = 0;
+        // 扣除锁轴死区位移，让页面从 0px 无阶跃平滑启动，避免第一帧突然瞬跳十几像素导致抖动
+        lockOriginDx =
+          Math.sign(dx) * Math.min(Math.abs(dx), AXIS_LOCK_DISTANCE);
         if (trackRef?.current) trackRef.current.style.transition = "none";
         if (stageRef?.current) stageRef.current.style.transition = "none";
       }
 
       if (event.cancelable) event.preventDefault();
 
-      const effectiveDx = dx;
-      const dir: 1 | -1 = effectiveDx < 0 ? 1 : -1;
+      const effectiveDx = dx - lockOriginDx;
+      // 当刚越过 10px 锁轴使 effectiveDx === 0 时，用真实总位移 dx 判断方向，防止误判为反方向边缘
+      const dir: 1 | -1 = (effectiveDx !== 0 ? effectiveDx : dx) < 0 ? 1 : -1;
       const dirStr: "next" | "prev" = dir === 1 ? "next" : "prev";
       const targetIndex = indexRef.current + dir;
       const isEdge = targetIndex < 0 || targetIndex >= latest.current.count;
@@ -364,15 +444,11 @@ export function usePagerSwipe(
               rp.prepareEdgeNeighbor(rootTab, dirStr);
             }
             usedRootEdge = true;
-            const rawOffset = rootDragStart + effectiveDx;
-            const canPrev = rp.canSlideEdge(rootTab, "prev");
-            const canNext = rp.canSlideEdge(rootTab, "next");
-            const clampedOffset =
-              !canPrev && rawOffset > 0
-                ? 0
-                : !canNext && rawOffset < 0
-                  ? 0
-                  : rawOffset;
+            const clampedOffset = clampEdgeOffset(
+              rootDragStart + effectiveDx,
+              rp.canSlideEdge(rootTab, "prev"),
+              rp.canSlideEdge(rootTab, "next")
+            );
             rp.dragRootBy(clampedOffset);
           } else if (usedRootEdge) {
             rp.dragRootBy(0);
@@ -392,12 +468,17 @@ export function usePagerSwipe(
 
       if (wasEdge) {
         applyStage(stageRef?.current, 0, false);
-        if (usedRootEdge) {
-          rootPagerRef.current?.cancelRootDrag(false);
+        if (usedRootEdge || frozeRoot) {
+          rootPagerRef.current?.cancelRootDrag(!usedRootEdge);
           usedRootEdge = false;
+          frozeRoot = false;
         }
         preparedRootDir = null;
         trackStart = trackBase(indexRef.current, width);
+      } else if (frozeRoot) {
+        // 刚刚冻住了外层根轨道过渡，紧接着进了页内子 Tab 滑动，立即让根轨道平滑落位
+        frozeRoot = false;
+        rootPagerRef.current?.cancelRootDrag(true);
       }
       wasEdge = false;
       if (lastIntent !== targetIndex) {
@@ -416,13 +497,53 @@ export function usePagerSwipe(
       }
     };
 
+    const resumeFrozenIfNeeded = () => {
+      if (frozeTrack) {
+        frozeTrack = false;
+        const w =
+          width ||
+          widthRef.current ||
+          viewport.clientWidth ||
+          window.innerWidth;
+        applyTrack(trackRef?.current, trackBase(indexRef.current, w), true);
+      }
+      if (frozeRoot) {
+        frozeRoot = false;
+        rootPagerRef.current?.cancelRootDrag(true);
+      }
+    };
+
     const handleEnd = (event: TouchEvent) => {
       if (!tracking) return;
-      tracking = false;
-      if (axis !== "x") return;
+      const endedTouch = findTouchById(event.changedTouches, activeTouchId);
+      // 锁轴横向滑动中另一根（非主控）手指抬起，忽略次指让主手指继续拖拽
+      if (!endedTouch && event.touches.length > 0) return;
 
-      const touch = event.changedTouches[0];
-      const dx = touch ? touch.clientX - startX : 0;
+      // 尚未锁定横向时，如果主手指抬起但屏幕上仍留有其他手指，无缝转交给留存手指继续手势
+      if (axis !== "x" && event.touches.length > 0) {
+        const nextTouch = event.touches[0];
+        activeTouchId = nextTouch.identifier;
+        startX = nextTouch.clientX;
+        lastClientX = nextTouch.clientX;
+        startY = nextTouch.clientY;
+        startAt = Date.now();
+        lockOriginDx = 0;
+        return;
+      }
+
+      tracking = false;
+      touchActiveRef.current = false;
+      activeTouchId = null;
+      if (axis !== "x") {
+        resumeFrozenIfNeeded();
+        return;
+      }
+      const hadFrozenRoot = frozeRoot;
+      frozeTrack = false;
+      frozeRoot = false;
+
+      const touch = endedTouch ?? event.changedTouches[0];
+      const dx = (touch ? touch.clientX : lastClientX) - startX;
       const duration = Date.now() - startAt;
       const passed =
         Math.abs(dx) >= SWIPE_THRESHOLD ||
@@ -442,7 +563,7 @@ export function usePagerSwipe(
               rp.prepareEdgeNeighbor(rootTab, dirStr);
             }
             rp.commitRootEdge(rootTab, dirStr);
-          } else if (usedRootEdge) {
+          } else if (usedRootEdge || hadFrozenRoot) {
             rp.cancelRootDrag(true);
           }
           usedRootEdge = false;
@@ -487,10 +608,24 @@ export function usePagerSwipe(
       }
     };
 
-    const handleCancel = () => {
+    const handleCancel = (event: TouchEvent) => {
       if (!tracking) return;
+      const canceledTouch = findTouchById(event.changedTouches, activeTouchId);
+      if (!canceledTouch && event.touches.length > 0) return;
       tracking = false;
-      if (axis === "x") resetVisual(true);
+      touchActiveRef.current = false;
+      activeTouchId = null;
+      if (axis === "x") {
+        const hadFrozenRoot = frozeRoot;
+        frozeTrack = false;
+        frozeRoot = false;
+        resetVisual(true);
+        if (hadFrozenRoot && !usedRootEdge) {
+          rootPagerRef.current?.cancelRootDrag(true);
+        }
+      } else {
+        resumeFrozenIfNeeded();
+      }
     };
 
     viewport.addEventListener("touchstart", handleStart, { passive: true });
@@ -499,6 +634,7 @@ export function usePagerSwipe(
     viewport.addEventListener("touchcancel", handleCancel, { passive: true });
 
     return () => {
+      touchActiveRef.current = false;
       clearNavTimer();
       clearChangeTimer();
       viewport.removeEventListener("touchstart", handleStart);

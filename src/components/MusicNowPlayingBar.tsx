@@ -625,9 +625,6 @@ export function MusicNowPlayingBar({
     if (!isPlaying || lyricLines.length === 0) return;
 
     const audio = document.querySelector("audio");
-    let raf = 0;
-    let last = 0;
-
     const syncIndex = () => {
       const current =
         audio?.currentTime ?? useMusicStore.getState().currentAudioTime;
@@ -639,15 +636,9 @@ export function MusicNowPlayingBar({
     };
 
     syncIndex();
-    const tick = (now: number) => {
-      raf = requestAnimationFrame(tick);
-      if (now - last < 100) return;
-      last = now;
-      syncIndex();
-    };
-
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    // 使用 120ms 定时器代替每帧 rAF，避免播放期间常驻 120fps 主线程唤醒抢占滑动帧
+    const timer = window.setInterval(syncIndex, 120);
+    return () => window.clearInterval(timer);
   }, [isPlaying, lyricLines, lyricOffset]);
 
   const activeLyricIndex =

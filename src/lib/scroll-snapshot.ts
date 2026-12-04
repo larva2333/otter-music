@@ -1,33 +1,60 @@
 /**
  * 轻量滚动位置快照工具。
  *
- * 用于元素从显示切换到 `display: none`（hidden）前记录内部滚动容器的 `scrollTop`，
- * 并在恢复显示时单帧同步还原，避免 `display: none` 导致的滚动归零，
- * 也无需启动多帧 rAF 循环去抢占滑动动画帧率。
+ * 优先在用户滚动期间由捕获阶段 passive listener 实时记下各容器的非零 `scrollTop`，
+ * 切换页面或隐藏前 `saveScrollPositions` 即可 0 DOM 查询直接跳过；
+ * 若当前根未接入捕获追踪（或测试直接调用），则回退一次轻量扫描。
  */
-const savedScrollTops = new WeakMap<HTMLElement, number>();
+const SCROLL_SELECTOR =
+  "[data-page-scroll], [data-market-pane], [data-mine-pane], .overflow-y-auto";
 
-function collectScrollContainers(root: HTMLElement): HTMLElement[] {
-  const list: HTMLElement[] = [];
-  if (root.scrollHeight > root.clientHeight) list.push(root);
-  root
-    .querySelectorAll<HTMLElement>(
-      "[data-page-scroll], [data-market-pane], [data-mine-pane], .overflow-y-auto"
-    )
-    .forEach((el) => list.push(el));
-  return list;
+const savedByRoot = new WeakMap<HTMLElement, Map<HTMLElement, number>>();
+const passiveTrackedRoots = new WeakSet<HTMLElement>();
+
+export function trackScrollPosition(
+  root: HTMLElement | null | undefined,
+  el: HTMLElement | null | undefined
+): void {
+  if (!root || !el) return;
+  passiveTrackedRoots.add(root);
+  let map = savedByRoot.get(root);
+  const top = el.scrollTop;
+  if (top > 0) {
+    if (!map) {
+      map = new Map();
+      savedByRoot.set(root, map);
+    }
+    map.set(el, top);
+  } else if (map) {
+    map.delete(el);
+    if (map.size === 0) savedByRoot.delete(root);
+  }
+}
+
+export function markRootScrollTracked(
+  root: HTMLElement | null | undefined
+): void {
+  if (root) passiveTrackedRoots.add(root);
 }
 
 export function saveScrollPositions(
   root: HTMLElement | null | undefined
 ): void {
   if (!root) return;
-  for (const el of collectScrollContainers(root)) {
+  if (passiveTrackedRoots.has(root)) return;
+  const map = new Map<HTMLElement, number>();
+  if (root.scrollTop > 0) {
+    map.set(root, root.scrollTop);
+  }
+  root.querySelectorAll<HTMLElement>(SCROLL_SELECTOR).forEach((el) => {
     if (el.scrollTop > 0) {
-      savedScrollTops.set(el, el.scrollTop);
-    } else {
-      savedScrollTops.delete(el);
+      map.set(el, el.scrollTop);
     }
+  });
+  if (map.size > 0) {
+    savedByRoot.set(root, map);
+  } else {
+    savedByRoot.delete(root);
   }
 }
 
@@ -35,9 +62,10 @@ export function restoreScrollPositions(
   root: HTMLElement | null | undefined
 ): void {
   if (!root) return;
-  for (const el of collectScrollContainers(root)) {
-    const saved = savedScrollTops.get(el);
-    if (saved && saved > 0 && el.scrollTop !== saved) {
+  const map = savedByRoot.get(root);
+  if (!map || map.size === 0) return;
+  for (const [el, saved] of map) {
+    if (saved > 0 && el.isConnected && el.scrollTop !== saved) {
       el.scrollTop = saved;
     }
   }

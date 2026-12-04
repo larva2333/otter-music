@@ -44,10 +44,10 @@ import { RadarSection } from "./RadarSection";
 import { ArtistSection } from "./ArtistSection";
 import { logger } from "@/lib/logger";
 
-/** 歌单广场每页条数：手机 4 列 = 3 行 */
-const PAGE_SIZE = 12;
-/** 同时保留挂载在 DOM 里的分类面板上限（含当前与左右直接邻居） */
-const MAX_KEPT_CATEGORIES = 6;
+/** 歌单广场每页条数：手机 4 列 × 10 行，避免每滑几行就停顿等分页加载 */
+const PAGE_SIZE = 40;
+/** 同时保留挂载在 DOM 里的分类面板上限（含当前与左右各 2 个邻居） */
+const MAX_KEPT_CATEGORIES = 8;
 
 const getSnapshotKey = (category: string) => `market-snapshot:${category}`;
 
@@ -120,7 +120,7 @@ function MarketCategoryPane({
         const category = effectiveCategory;
         if (NON_BROWSE_CATEGORIES.has(category)) return null;
         const isToplist = category === "toplist";
-        const cacheKey = `market-playlist:v3:${category || "all"}:${isToplist ? 0 : offset}`;
+        const cacheKey = `market-playlist:v4:${category || "all"}:${isToplist ? 0 : offset}`;
 
         const force = forceRefreshRef.current && offset === 0;
         const res = await cachedFetch<MarketPlaylist[]>(
@@ -234,7 +234,7 @@ function MarketCategoryPane({
   useEffect(() => {
     if (browse.items.length > 0) lastCountRef.current = browse.items.length;
   }, [browse.items.length]);
-  const skeletonCount = Math.max(12, lastCountRef.current);
+  const skeletonCount = Math.min(24, Math.max(12, lastCountRef.current));
 
   const showGridSkeleton =
     isBrowseEnabled &&
@@ -304,22 +304,19 @@ function MarketCategoryPane({
             <PlaylistGrid list={browse.items} onClick={onOpenPlaylist} />
           )}
 
-          <div
-            ref={browse.observerTargetRef}
-            className="h-12 w-full mt-6 flex items-center justify-center opacity-80"
-          >
-            {browse.fetching && !browse.loading && (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Loader2 className="h-4 w-4 animate-spin" />
-                <span>加载中...</span>
-              </div>
-            )}
-            {!browse.hasMore && browse.items.length > 0 && (
-              <span className="text-xs text-muted-foreground/50 tracking-wide uppercase">
-                没有更多了-_-
-              </span>
-            )}
-          </div>
+          {(browse.hasMore || (browse.fetching && !browse.loading)) && (
+            <div
+              ref={browse.observerTargetRef}
+              className="h-12 w-full mt-6 flex items-center justify-center opacity-80"
+            >
+              {browse.fetching && !browse.loading && (
+                <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>加载中...</span>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -395,13 +392,17 @@ export function PlaylistMarket() {
         const filtered = prev.filter((item) => item !== id);
         const next = [...filtered, id];
         if (next.length <= MAX_KEPT_CATEGORIES) return next;
-        // 淘汰最久未用的，但保护当前分类与左右相邻分类不被回收
+        // 淘汰最久未用的，但保护首尾边界分类、当前分类与左右 2 格内邻居不被回收
         const curIdx = displayFilters.findIndex((f) => f.id === activeCategory);
         const protectedIds = new Set(
           [
-            activeCategory,
+            displayFilters[0]?.id,
+            displayFilters[displayFilters.length - 1]?.id,
+            displayFilters[curIdx - 2]?.id,
             displayFilters[curIdx - 1]?.id,
+            activeCategory,
             displayFilters[curIdx + 1]?.id,
+            displayFilters[curIdx + 2]?.id,
           ].filter((x): x is string => Boolean(x))
         );
         const trimmed: string[] = [];
@@ -441,26 +442,37 @@ export function PlaylistMarket() {
   const rootPager = useRootPager();
   const isPageActive = useIsRootTabActive("search");
 
-  // 空闲时自动预挂载左右直接相邻分类，确保滑动第一帧无需临时建节点
+  // 空闲时自动预挂载左右 2 格及首尾边界分类（即使当前处于后台预热态也预先挂好末格，
+  // 防止从「喜欢」页右滑对齐「发现」尾页时首次实例化组件卡顿），快速连甩两格也直接呈现真实内容不空白
   useEffect(() => {
-    if (!isPageActive) return;
-    const neighborIds = [
-      displayFilters[activeIndex - 1]?.id,
-      displayFilters[activeIndex + 1]?.id,
-    ].filter((id): id is string => Boolean(id));
+    const boundaryIds = [
+      displayFilters[0]?.id,
+      displayFilters[displayFilters.length - 1]?.id,
+    ];
+    const neighborIds = (
+      isPageActive
+        ? [
+            displayFilters[activeIndex - 1]?.id,
+            displayFilters[activeIndex + 1]?.id,
+            displayFilters[activeIndex - 2]?.id,
+            displayFilters[activeIndex + 2]?.id,
+            ...boundaryIds,
+          ]
+        : boundaryIds
+    ).filter((id): id is string => Boolean(id));
     if (neighborIds.every((id) => visitedSet.has(id))) return;
     const timer = setTimeout(() => {
       neighborIds.forEach((id) => markVisited(id));
-    }, 180);
+    }, 120);
     return () => clearTimeout(timer);
   }, [isPageActive, activeIndex, displayFilters, visitedSet, markVisited]);
 
-  // 非邻近分类用 hidden 移出渲染/绘制树，切离前保存 scrollTop、回到近邻时同步还原；
+  // 2 格外且非首尾边界的分类用 hidden 移出渲染/绘制树，切离前保存 scrollTop、回到近邻时同步还原；
   // 跨多格点击跳转时短暂保留出发页 300ms，避免飞出动画期间页面瞬间变白。
   const [prevActiveIdx, setPrevActiveIdx] = useState(activeIndex);
   const [leavingIdx, setLeavingIdx] = useState<number | null>(null);
   if (prevActiveIdx !== activeIndex) {
-    if (Math.abs(prevActiveIdx - activeIndex) > 1) {
+    if (Math.abs(prevActiveIdx - activeIndex) > 2) {
       setLeavingIdx(prevActiveIdx);
     }
     setPrevActiveIdx(activeIndex);
@@ -477,15 +489,21 @@ export function PlaylistMarket() {
     prevMarketIdxRef.current = activeIndex;
     const track = trackRef.current;
     if (!track || prevIdx === activeIndex) return;
+    const lastIdx = displayFilters.length - 1;
     Array.from(track.children).forEach((shell, idx) => {
       const inner = shell.firstElementChild as HTMLElement | null;
       if (!inner) return;
-      const wasVisible = Math.abs(idx - prevIdx) <= 1;
-      const isVisible = Math.abs(idx - activeIndex) <= 1 || idx === leavingIdx;
+      const wasVisible =
+        Math.abs(idx - prevIdx) <= 2 || idx === 0 || idx === lastIdx;
+      const isVisible =
+        Math.abs(idx - activeIndex) <= 2 ||
+        idx === leavingIdx ||
+        idx === 0 ||
+        idx === lastIdx;
       if (wasVisible && !isVisible) saveScrollPositions(inner);
       else if (!wasVisible && isVisible) restoreScrollPositions(inner);
     });
-  }, [activeIndex, leavingIdx]);
+  }, [activeIndex, leavingIdx, displayFilters.length]);
 
   const displayFiltersRef = useRef(displayFilters);
   const activeCategoryRef = useRef(activeCategory);
@@ -495,7 +513,29 @@ export function PlaylistMarket() {
   }, [displayFilters, activeCategory]);
   const savedCatBeforeAlignRef = useRef<string | null>(null);
 
+  const filterIds = useMemo(
+    () => displayFilters.map((f) => f.id),
+    [displayFilters]
+  );
+
+  const {
+    indicatorRef,
+    mirrorRef,
+    barWidth,
+    hasIndicator,
+    initialRect,
+    handleTrackDrag,
+    handleTrackSettle,
+  } = useTabIndicatorSync({
+    barRef: scrollContainerRef,
+    activeIndex,
+    ids: filterIds,
+    attrName: "data-category-id",
+    autoScrollBar: true,
+  });
+
   // 跨页滑动对齐协议：从「喜欢」页右滑露出「发现」时，瞬时切到最后一个分类
+  // （首尾分类已在空闲时预挂载保活，此处同步切状态仅改轻量选中态且不引发首帧挂载卡顿）
   useEffect(() => {
     if (!rootPager) return;
     return rootPager.registerAligner("/search", {
@@ -526,27 +566,6 @@ export function PlaylistMarket() {
       },
     });
   }, [rootPager, setActiveCategory]);
-
-  const filterIds = useMemo(
-    () => displayFilters.map((f) => f.id),
-    [displayFilters]
-  );
-
-  const {
-    indicatorRef,
-    mirrorRef,
-    barWidth,
-    hasIndicator,
-    initialRect,
-    handleTrackDrag,
-    handleTrackSettle,
-  } = useTabIndicatorSync({
-    barRef: scrollContainerRef,
-    activeIndex,
-    ids: filterIds,
-    attrName: "data-category-id",
-    autoScrollBar: true,
-  });
 
   const onRootEdge = useRootTabSwipe("search");
   usePagerSwipe(
@@ -681,7 +700,10 @@ export function PlaylistMarket() {
             const isCatActive = filter.id === activeCategory;
             const visited = visitedSet.has(filter.id);
             const isNear =
-              Math.abs(idx - activeIndex) <= 1 || idx === leavingIdx;
+              Math.abs(idx - activeIndex) <= 2 ||
+              idx === leavingIdx ||
+              idx === 0 ||
+              idx === displayFilters.length - 1;
             return (
               <div key={filter.id} className="h-full w-full shrink-0">
                 <div

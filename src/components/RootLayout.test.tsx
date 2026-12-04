@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, type ReactNode } from "react";
+import { act, useRef, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { RootLayout } from "./RootLayout";
+import { usePagerSwipe } from "@/hooks/use-pager-swipe";
+import type { RootTabId } from "@/hooks/use-root-pager";
 import { useMusicStore } from "@/store/music-store";
 import { useExitLayerStore } from "@/hooks/useExitLayer";
 import type { MusicTrack } from "@/types/music";
@@ -66,6 +68,13 @@ vi.mock("@/components/FullScreenPlayer", () => ({
   FullScreenPlayer: ({ isFullScreen }: { isFullScreen: boolean }) => (
     <div data-testid="fullscreen-state">{isFullScreen ? "open" : "closed"}</div>
   ),
+}));
+
+vi.mock("@/routes/RouteWrappers", () => ({
+  SearchRoute: () => <div>Search Route</div>,
+  FavoritesRoute: () => <div>Favorites Route</div>,
+  MineRoute: () => <div>Mine Route</div>,
+  SettingsRoute: () => <div>Settings Route</div>,
 }));
 
 const capacitorMocks = vi.hoisted(() => ({
@@ -452,17 +461,258 @@ describe("RootLayout", () => {
       const favoritesSlot = container!.querySelector<HTMLElement>(
         '[data-page-route="/favorites"]'
       );
+      const favoritesShield = container!.querySelector<HTMLElement>(
+        '[data-root-slot-shield="/favorites"]'
+      );
       const settingsSlot = container!.querySelector<HTMLElement>(
         '[data-page-route="/settings"]'
       );
 
       expect(favoritesSlot?.style.display).toBe("block");
       expect(favoritesSlot?.style.visibility).toBe("visible");
-      expect(favoritesSlot?.style.pointerEvents).toBe("none");
+      expect(favoritesSlot?.style.pointerEvents).toBe("");
+      expect(favoritesShield?.style.display).toBe("block");
 
+      expect(settingsSlot).toBeTruthy();
       expect(settingsSlot?.style.display).toBe("");
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("跨大页滑出后立刻滑回", () => {
+    const makeTouch = (
+      type: string,
+      points: { clientX: number; clientY: number; identifier?: number }[],
+      changed = points
+    ) => {
+      const withIds = (list: typeof points) =>
+        list.map((p, idx) => ({ identifier: p.identifier ?? idx, ...p }));
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "touches", { value: withIds(points) });
+      Object.defineProperty(event, "changedTouches", {
+        value: withIds(changed),
+      });
+      return event;
+    };
+
+    function SwipePageHarness({ tab }: { tab: RootTabId }) {
+      const viewportRef = useRef<HTMLDivElement>(null);
+      usePagerSwipe(
+        { viewportRef },
+        {
+          count: 1,
+          index: 0,
+          onChange: () => {},
+          rootTab: tab,
+        }
+      );
+      return (
+        <div
+          ref={viewportRef}
+          data-testid={`swipe-${tab}`}
+          className="h-full w-full"
+        >
+          {tab} page
+        </div>
+      );
+    }
+
+    const renderSwipeRoot = (initialPath: string) => {
+      const router = createMemoryRouter(
+        [
+          {
+            path: "/",
+            element: <RootLayout />,
+            children: [
+              { path: "search", element: <SwipePageHarness tab="search" /> },
+              {
+                path: "favorites",
+                element: <SwipePageHarness tab="favorites" />,
+              },
+              { path: "mine", element: <SwipePageHarness tab="mine" /> },
+              {
+                path: "settings",
+                element: <SwipePageHarness tab="settings" />,
+              },
+            ],
+          },
+        ],
+        { initialEntries: [initialPath], initialIndex: 0 }
+      );
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => {
+        root!.render(<RouterProvider router={router} />);
+      });
+      const rootViewport = container.querySelector<HTMLElement>(
+        "[data-root-pager-viewport]"
+      )!;
+      Object.defineProperty(rootViewport, "clientWidth", {
+        configurable: true,
+        value: 400,
+      });
+      return { router, rootViewport };
+    };
+
+    it("从 /favorites 滑去 /mine 松手在途时，立刻从穿透到根视口的退场区右滑应精准回到 /favorites", async () => {
+      vi.useFakeTimers();
+      try {
+        const { router, rootViewport } = renderSwipeRoot("/favorites");
+        const favViewport = container!.querySelector<HTMLElement>(
+          '[data-testid="swipe-favorites"]'
+        )!;
+        Object.defineProperty(favViewport, "clientWidth", {
+          configurable: true,
+          value: 400,
+        });
+
+        // 1. 从 /favorites 向左滑向 /mine，松手进入 260ms 过渡
+        act(() => {
+          favViewport.dispatchEvent(
+            makeTouch("touchstart", [
+              { identifier: 1, clientX: 340, clientY: 300 },
+            ])
+          );
+          favViewport.dispatchEvent(
+            makeTouch("touchmove", [
+              { identifier: 1, clientX: 80, clientY: 300 },
+            ])
+          );
+          favViewport.dispatchEvent(
+            makeTouch(
+              "touchend",
+              [],
+              [{ identifier: 1, clientX: 80, clientY: 300 }]
+            )
+          );
+        });
+
+        const favSlot = container!.querySelector<HTMLElement>(
+          '[data-page-route="/favorites"]'
+        )!;
+        const favShield = container!.querySelector<HTMLElement>(
+          '[data-root-slot-shield="/favorites"]'
+        )!;
+        // 旧页已立即由独立护盾遮挡且保持非继承 pointerEvents，避免再按到旧页或引发千节点重算
+        expect(favShield.style.display).toBe("block");
+        expect(favSlot.style.pointerEvents).toBe("");
+
+        // 2. 0ms 后手指落在左侧穿透至 rootViewport 上并立刻向右滑回
+        act(() => {
+          rootViewport.dispatchEvent(
+            makeTouch("touchstart", [
+              { identifier: 2, clientX: 60, clientY: 300 },
+            ])
+          );
+          rootViewport.dispatchEvent(
+            makeTouch("touchmove", [
+              { identifier: 2, clientX: 320, clientY: 300 },
+            ])
+          );
+        });
+
+        // 即使 navigate("/mine") 触发 .hidden 类，正在拖回来的旧页仍须保持显式 display:block，防止屏幕变白
+        expect(favSlot.style.display).toBe("block");
+
+        act(() => {
+          rootViewport.dispatchEvent(
+            makeTouch(
+              "touchend",
+              [],
+              [{ identifier: 2, clientX: 320, clientY: 300 }]
+            )
+          );
+        });
+
+        await act(async () => {
+          vi.advanceTimersByTime(400);
+        });
+
+        expect(router.state.location.pathname).toBe("/favorites");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("从 /favorites 滑去 /mine 松手在途时，立刻在 /mine 目标槽内右滑回不被异步路由对齐打断", async () => {
+      vi.useFakeTimers();
+      try {
+        const { router, rootViewport } = renderSwipeRoot("/favorites");
+        const favViewport = container!.querySelector<HTMLElement>(
+          '[data-testid="swipe-favorites"]'
+        )!;
+        Object.defineProperty(favViewport, "clientWidth", {
+          configurable: true,
+          value: 400,
+        });
+
+        // 1. 滑向 /mine 并松手
+        act(() => {
+          favViewport.dispatchEvent(
+            makeTouch("touchstart", [
+              { identifier: 1, clientX: 340, clientY: 300 },
+            ])
+          );
+          favViewport.dispatchEvent(
+            makeTouch("touchmove", [
+              { identifier: 1, clientX: 80, clientY: 300 },
+            ])
+          );
+          favViewport.dispatchEvent(
+            makeTouch(
+              "touchend",
+              [],
+              [{ identifier: 1, clientX: 80, clientY: 300 }]
+            )
+          );
+        });
+
+        // 2. 在 260ms 动画途中直接触摸目标页 /mine（用其内部节点起手）并立即右滑回 /favorites
+        const mineSlot = container!.querySelector<HTMLElement>(
+          '[data-page-route="/mine"]'
+        )!;
+        expect(mineSlot.style.display).toBe("block");
+        const track = container!.querySelector<HTMLElement>(
+          "[data-root-pager-track]"
+        )!;
+
+        // 给目标页挂载一个带真实 clientWidth 的子手势区（或直接派发给 mineSlot，若已由 mineRoute mock 渲染）
+        act(() => {
+          rootViewport.dispatchEvent(
+            makeTouch("touchstart", [
+              { identifier: 2, clientX: 200, clientY: 300 },
+            ])
+          );
+          rootViewport.dispatchEvent(
+            makeTouch("touchmove", [
+              { identifier: 2, clientX: 340, clientY: 300 },
+            ])
+          );
+        });
+
+        // 确认正在向右拖拽，轨道位于 -800 与 -400 之间且未被重置为 -800
+        expect(track.style.transition).toBe("none");
+
+        act(() => {
+          rootViewport.dispatchEvent(
+            makeTouch(
+              "touchend",
+              [],
+              [{ identifier: 2, clientX: 340, clientY: 300 }]
+            )
+          );
+        });
+
+        await act(async () => {
+          vi.advanceTimersByTime(400);
+        });
+
+        expect(router.state.location.pathname).toBe("/favorites");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

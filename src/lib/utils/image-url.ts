@@ -9,6 +9,8 @@
  * 只对 `*.126.net` 生效：其它音源（Alist / 自建图床）的直链加上 query 可能直接 404。
  */
 const NETEASE_IMG_HOST = /(^|\.)126\.net$/i;
+const MAX_CACHE_ENTRIES = 600;
+const resizedUrlCache = new Map<string, string>();
 
 export function withImageSize(
   url: string | null | undefined,
@@ -16,14 +18,28 @@ export function withImageSize(
 ): string | null {
   if (!url) return null;
   if (!size || !Number.isFinite(size) || size <= 0) return url;
+  // 快速短路：非网易云域名无需构造 URL 对象解析
+  if (!url.includes("126.net")) return url;
 
+  const px = Math.round(size);
+  const cacheKey = `${px}\n${url}`;
+  const cached = resizedUrlCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  let result = url;
   try {
     const parsed = new URL(url, "https://localhost");
-    if (!NETEASE_IMG_HOST.test(parsed.hostname)) return url;
-    const px = Math.round(size);
-    parsed.searchParams.set("param", `${px}y${px}`);
-    return parsed.toString();
+    if (NETEASE_IMG_HOST.test(parsed.hostname)) {
+      parsed.searchParams.set("param", `${px}y${px}`);
+      result = parsed.toString();
+    }
   } catch {
-    return url;
+    result = url;
   }
+
+  if (resizedUrlCache.size >= MAX_CACHE_ENTRIES) {
+    resizedUrlCache.clear();
+  }
+  resizedUrlCache.set(cacheKey, result);
+  return result;
 }

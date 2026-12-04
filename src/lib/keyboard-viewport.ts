@@ -77,7 +77,8 @@ export function bindKeyboardViewport(shell: HTMLElement): () => void {
     // 滑回屏幕底（看起来"被挤下去隐藏"）。开合瞬间把过渡时长归零，让布局收缩和
     // 位移补偿落在同一帧，底部栏就待在原地不动；400ms 后恢复过渡时长，
     // 保留 tab ↔ 二级页切换时的 68px 平滑位移。
-    const open = patch !== null;
+    const kbLift = keyboardLift(fullHeight, patch, window.innerHeight);
+    const open = patch !== null || kbLift >= KEYBOARD_OVERLAP_MIN_PX;
     if (open !== kbOpen) {
       kbOpen = open;
       window.clearTimeout(animTimer);
@@ -103,7 +104,6 @@ export function bindKeyboardViewport(shell: HTMLElement): () => void {
     );
     // 底部播放条/导航栏用 transform 下移同样的高度，视觉上钉在屏幕原位（被键盘盖住），
     // 而不是跟着壳层底边被顶到键盘上方
-    const kbLift = keyboardLift(fullHeight, patch, window.innerHeight);
     document.documentElement.style.setProperty("--kb-lift", `${kbLift}px`);
     // 居中弹窗要往上抬半个键盘高度，才能落在「键盘上方」这段可视区正中
     document.documentElement.style.setProperty(
@@ -114,11 +114,11 @@ export function bindKeyboardViewport(shell: HTMLElement): () => void {
     // 会把主内容区顶短、底部露出一条 window 背景色。把这段高度量出来给内容区
     // 用负 margin 抵消；键盘收起时归零。
     const tabBar = shell.querySelector<HTMLElement>("[data-kb-tabbar]");
-    const barH = patch && tabBar ? tabBar.offsetHeight : 0;
+    const barH = open && tabBar ? tabBar.offsetHeight : 0;
     document.documentElement.style.setProperty("--kb-bar-h", `${barH}px`);
     document.documentElement.style.setProperty(
-      "--kb-pad",
-      patch ? "12px" : "0px"
+      "--kb-scrim-opacity",
+      open ? "0" : "1"
     );
 
     if (!patch) {
@@ -161,7 +161,7 @@ export function bindKeyboardViewport(shell: HTMLElement): () => void {
     document.documentElement.style.removeProperty("--kb-lift");
     document.documentElement.style.removeProperty("--kb-half");
     document.documentElement.style.removeProperty("--kb-bar-h");
-    document.documentElement.style.removeProperty("--kb-pad");
+    document.documentElement.style.removeProperty("--kb-scrim-opacity");
     document.documentElement.style.removeProperty("--kb-anim");
   };
 }

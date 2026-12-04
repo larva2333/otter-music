@@ -4,7 +4,7 @@ import { filterTracks } from "@/lib/utils/filter-tracks";
 import { MusicTrackList } from "./MusicTrackList";
 import { Input } from "@/components/ui/input";
 import { useState, useMemo, useRef, useCallback } from "react";
-import { useBottomOverlapSpacer } from "@/hooks/useBottomOverlapSpacer";
+import { useShortListScrollLock } from "@/hooks/useShortListScrollLock";
 import { cn } from "@/lib/utils";
 import { PlaylistOperations } from "./PlaylistOperations";
 import { MusicTrack } from "@/types/music";
@@ -85,15 +85,11 @@ export function FavoritesView({
   );
 
   const contentRef = useRef<HTMLDivElement>(null);
-  const bottomSpacerHeight = useBottomOverlapSpacer({
+  useShortListScrollLock({
     scrollRef,
     contentRef,
     itemCount: filteredTracks.length,
     active: isPageActive,
-    lastItemSelector:
-      filteredTracks.length > 0
-        ? `[data-index="${filteredTracks.length - 1}"]`
-        : undefined,
   });
 
   const handleDeduplicate = () => {
@@ -232,13 +228,7 @@ export function FavoritesView({
             }}
           />
         </div>
-        {bottomSpacerHeight > 0 && (
-          <div
-            aria-hidden
-            className="shrink-0 pointer-events-none"
-            style={{ height: bottomSpacerHeight }}
-          />
-        )}
+        <div aria-hidden className="h-bottom-stack pointer-events-none" />
       </div>
 
       <AddByUrlDrawer

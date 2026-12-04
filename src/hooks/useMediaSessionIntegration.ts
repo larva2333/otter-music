@@ -8,6 +8,7 @@ import {
 import { forceHttps } from "@otter-music/shared";
 import { IS_NATIVE } from "@/lib/api/config";
 import { logger } from "@/lib/logger";
+import { fadeOutAndPause, restoreVolume } from "@/lib/audio-fade";
 
 const BLOB_CONVERT_TIMEOUT_MS = 3000;
 
@@ -274,20 +275,24 @@ export function useMediaSessionIntegration(
           useMusicStore.getState().setUserGesture();
           const audio = audioRef.current;
           if (!audio) return;
-          audio
-            .play()
-            .catch((e) =>
-              logger.error("MediaSession", "MediaSession play error:", e)
-            );
+          restoreVolume(audio, useMusicStore.getState().volume);
+          if (audio.paused) {
+            audio
+              .play()
+              .catch((e) =>
+                logger.error("MediaSession", "MediaSession play error:", e)
+              );
+          } else {
+            useMusicStore.getState().setIsPlaying(true);
+          }
         },
       ],
       [
         "pause",
         () => {
-          // 先同步 store 再暂停，避免被"外部抢占恢复"逻辑误判
+          // 先同步 store 再淡出暂停，避免被"外部抢占恢复"逻辑误判
           useMusicStore.getState().setIsPlaying(false);
-          const audio = audioRef.current;
-          audio?.pause();
+          void fadeOutAndPause(audioRef.current);
         },
       ],
       [

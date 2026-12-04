@@ -90,6 +90,8 @@ interface LocalMusicPageProps {
   isPlaying: boolean;
   /** embedded：嵌在「歌单」页的 type 里，不带 PageLayout 头部 */
   embedded?: boolean;
+  /** 所在页面/Tab 是否处于激活态 */
+  active?: boolean;
 }
 
 export function LocalMusicPage({
@@ -98,6 +100,7 @@ export function LocalMusicPage({
   currentTrackId,
   isPlaying,
   embedded,
+  active,
 }: LocalMusicPageProps) {
   /* --- 状态 --- */
   const [isLoading, setIsLoading] = useState(false);
@@ -391,6 +394,7 @@ export function LocalMusicPage({
         <MusicPlaylistView
           title="本地音乐"
           compactHeader={embedded}
+          active={active}
           showReplaceSource={false}
           showInlineCover
           incrementalBatch={40}

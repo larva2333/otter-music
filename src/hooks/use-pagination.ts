@@ -115,7 +115,8 @@ export function usePagination<T>({
           loadNext();
         }
       },
-      { threshold: 0.1 }
+      // 距离底部约 400px 提前预取下一页，避免滑到尽头才等待加载
+      { threshold: 0.1, rootMargin: "400px 0px" }
     );
 
     observer.observe(element);

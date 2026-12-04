@@ -104,3 +104,26 @@ export function isInsideNowPlayingSwipeGuard(
   }
   return false;
 }
+
+/** 按 identifier 查找指定触摸点 */
+export function findTouchById(
+  list: TouchList,
+  id: number | null
+): Touch | null {
+  if (id === null) return null;
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].identifier === id) return list[i];
+  }
+  return null;
+}
+
+/** 根据上下页可滑边界对根轨道拖拽偏移量做越界钳制 */
+export function clampEdgeOffset(
+  offset: number,
+  canPrev: boolean,
+  canNext: boolean
+): number {
+  if (!canPrev && offset > 0) return 0;
+  if (!canNext && offset < 0) return 0;
+  return offset;
+}

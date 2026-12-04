@@ -568,11 +568,17 @@ export function MusicTrackList({
     measure();
     // 等一帧再补测一次：上方内容（标题/封面等）经常在首帧后才定型
     const raf = requestAnimationFrame(measure);
-    const ro = new ResizeObserver(measure);
-    if (internalRef.current) ro.observe(internalRef.current);
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(measure)
+        : null;
+    if (ro) {
+      if (internalRef.current) ro.observe(internalRef.current);
+      if (scrollContainerRef.current) ro.observe(scrollContainerRef.current);
+    }
     return () => {
       cancelAnimationFrame(raf);
-      ro.disconnect();
+      ro?.disconnect();
     };
   }, [scrollContainerRef, tracks.length, hideHeader, dense, sortState.field]);
 
@@ -587,7 +593,7 @@ export function MusicTrackList({
         ? limitedTracks.length
         : limitedTracks.length + 1,
     getScrollElement: () => scrollContainerRef?.current ?? internalRef.current,
-    estimateSize: () => (dense ? 52 : ROW_HEIGHT),
+    estimateSize: () => (dense ? 50 : ROW_HEIGHT),
     overscan: 8,
     scrollMargin,
   });
@@ -812,7 +818,7 @@ export function MusicTrackList({
             ref={listContainerRef}
             className="relative w-full"
             style={{
-              height: Math.max(0, virtualizer.getTotalSize() - scrollMargin),
+              height: virtualizer.getTotalSize(),
             }}
           >
             {virtualizer.getVirtualItems().map((item) => {
@@ -862,7 +868,12 @@ export function MusicTrackList({
                   className={dense ? "py-1.5" : undefined}
                 />
               ) : (
-                <div className="px-3 pb-20 pt-2 h-full">
+                <div
+                  className={cn(
+                    "px-3 pt-2",
+                    noBottomSpacer ? "pb-2" : "pb-bottom-stack"
+                  )}
+                >
                   {footerLoadMore ? (
                     footerAuto ? (
                       <div

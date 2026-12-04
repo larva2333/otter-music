@@ -646,7 +646,8 @@ export function FullScreenPlayer({
     !showLyrics &&
     !isCoverPreviewOpen &&
     !isStyleMenuOpen &&
-    !isLandscapeMode;
+    !isLandscapeMode &&
+    !commentsOpen;
 
   /**
    * touch-action 必须同步关掉：否则 WebView 把上滑当页面滚动手势，
@@ -1051,18 +1052,13 @@ export function FullScreenPlayer({
           setShowLyrics(!showLyrics);
         }}
       >
-        {/* 封面页与歌词页横向并排，歌词在屏外预加载并定位好当前行，切页时平滑滑动不跳变 */}
-        <div
-          className={cn(
-            "flex h-full w-full transition-transform duration-[340ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none will-change-transform",
-            showLyrics ? "-translate-x-full" : "translate-x-0"
-          )}
-        >
+        {/* 封面页与歌词页同位叠加，歌词保持挂载并预定位当前行，单击原地淡入淡出切换（不左右滑动） */}
+        <div className="relative h-full w-full">
           <div
             aria-hidden={showLyrics}
             className={cn(
-              "w-full h-full shrink-0 overflow-hidden flex flex-col items-center justify-center px-2",
-              showLyrics && "pointer-events-none"
+              "absolute inset-0 overflow-hidden flex flex-col items-center justify-center px-2 transition-opacity duration-200 motion-reduce:transition-none",
+              showLyrics ? "opacity-0 pointer-events-none" : "opacity-100"
             )}
           >
             {showCover ? (
@@ -1090,7 +1086,7 @@ export function FullScreenPlayer({
                   <VinylCover
                     src={coverUrl}
                     alt={currentTrack?.name}
-                    isPlaying={isPlaying}
+                    isPlaying={isPlaying && isFullScreen}
                     // 切歌加载期间旧音轨暂停会把 isPlaying 翻成 false，如果这时把稳态角
                     // 当「暂停」处理（-40°），唱臂会在落针动画结束的一瞬间被拽到半空。
                     // 加载中仍然算「在放这张唱片」，稳住 -4°，让动画自己演完。
@@ -1143,8 +1139,8 @@ export function FullScreenPlayer({
           <div
             aria-hidden={!showLyrics}
             className={cn(
-              "w-full h-full shrink-0 px-2",
-              !showLyrics && "pointer-events-none"
+              "absolute inset-0 px-2 transition-opacity duration-200 motion-reduce:transition-none",
+              !showLyrics ? "opacity-0 pointer-events-none" : "opacity-100"
             )}
           >
             <LyricsPanel

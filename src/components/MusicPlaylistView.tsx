@@ -32,7 +32,7 @@ import { format } from "date-fns";
 import { t2s } from "@/lib/utils/t2s";
 import { AddByUrlDrawer } from "./AddByUrlDrawer";
 import { useSearchBackClear } from "@/hooks/useSearchBackClear";
-import { useBottomOverlapSpacer } from "@/hooks/useBottomOverlapSpacer";
+import { useShortListScrollLock } from "@/hooks/useShortListScrollLock";
 import { logger } from "@/lib/logger";
 
 interface MusicPlaylistViewProps {
@@ -97,6 +97,10 @@ interface MusicPlaylistViewProps {
   incrementalBatch?: number;
   /** 外部自定义排序（播放历史/播放列表等非个人歌单传入），优先于内部歌单排序 */
   onExternalReorder?: (newOrder: MusicTrack[]) => void;
+  /** 所在页面/Tab 是否处于激活态（用于切换回来时重算底部播放条留白） */
+  active?: boolean;
+  /** 禁用内部底部占位行（外层已自带 pb-bottom-stack 时使用） */
+  noBottomSpacer?: boolean;
 }
 
 export function MusicPlaylistView({
@@ -128,6 +132,8 @@ export function MusicPlaylistView({
   externalScrollRef,
   incrementalBatch,
   onExternalReorder,
+  active = true,
+  noBottomSpacer,
 }: MusicPlaylistViewProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [isSearchFocused, setIsSearchFocused] = useState(false);
@@ -172,15 +178,12 @@ export function MusicPlaylistView({
     [tracks, searchQuery]
   );
 
-  const bottomSpacerHeight = useBottomOverlapSpacer({
+  useShortListScrollLock({
     scrollRef: scrollContainerRef,
     contentRef,
     itemCount: filteredTracks.length,
     enabled: !externalScrollRef,
-    lastItemSelector:
-      filteredTracks.length > 0
-        ? `[data-index="${filteredTracks.length - 1}"]`
-        : undefined,
+    active,
   });
 
   const handleDeduplicate = () => {
@@ -487,7 +490,7 @@ export function MusicPlaylistView({
             dense={dense}
             tracks={filteredTracks}
             scrollContainerRef={externalScrollRef ?? scrollContainerRef}
-            noBottomSpacer={!externalScrollRef}
+            noBottomSpacer={noBottomSpacer ?? !externalScrollRef}
             incrementalBatch={incrementalBatch}
             onPlay={(track) =>
               onPlay(
@@ -516,12 +519,8 @@ export function MusicPlaylistView({
             }}
           />
         </div>
-        {!externalScrollRef && bottomSpacerHeight > 0 && (
-          <div
-            aria-hidden
-            className="shrink-0 pointer-events-none"
-            style={{ height: bottomSpacerHeight }}
-          />
+        {!externalScrollRef && (
+          <div aria-hidden className="h-bottom-stack pointer-events-none" />
         )}
       </div>
 

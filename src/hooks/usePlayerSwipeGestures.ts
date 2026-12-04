@@ -98,12 +98,20 @@ export function consumeSwipeArmCut(): boolean {
 }
 
 interface GestureState {
+  touchId: number;
   startX: number;
   startY: number;
   startAt: number;
   axis: Axis;
   dx: number;
   dy: number;
+}
+
+function findTouchById(list: React.TouchList, id: number): React.Touch | null {
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].identifier === id) return list[i];
+  }
+  return null;
 }
 
 /**
@@ -347,6 +355,16 @@ export function usePlayerSwipeGestures({
       // 手势关闭时仍要记录起点，歌词页要靠它识别轻点（切回封面）
       if (!enabled && !onTap) return;
 
+      // 若已有主手指在跟踪且屏上有多个触点，忽略第二指触碰，避免拖拽途中被打断或悬停在半空
+      const existing = gestureRef.current;
+      if (
+        existing &&
+        e.touches.length > 1 &&
+        findTouchById(e.touches, existing.touchId)
+      ) {
+        return;
+      }
+
       /**
        * 新的一次触摸开始，说明上一次手势的尾巴已经过去了。
        * 浏览器补发的 click 紧跟在 touchend 之后，不可能晚于下一次 touchstart，
@@ -397,6 +415,7 @@ export function usePlayerSwipeGestures({
 
       const touch = e.touches[0];
       gestureRef.current = {
+        touchId: touch.identifier,
         startX: touch.clientX,
         startY: touch.clientY,
         startAt: Date.now(),
@@ -421,7 +440,9 @@ export function usePlayerSwipeGestures({
       const gesture = gestureRef.current;
       if (!gesture) return;
 
-      const touch = e.touches[0];
+      const touch =
+        findTouchById(e.touches, gesture.touchId) ??
+        (e.touches.length === 1 ? e.touches[0] : null);
       if (!touch) return;
 
       const dx = touch.clientX - gesture.startX;
@@ -494,11 +515,15 @@ export function usePlayerSwipeGestures({
   const handleTouchEnd = useCallback(
     (e?: React.TouchEvent) => {
       const gesture = gestureRef.current;
-      gestureRef.current = null;
       if (!gesture) {
         reset();
         return;
       }
+      if (e?.changedTouches && e.touches?.length > 0) {
+        const endedMain = findTouchById(e.changedTouches, gesture.touchId);
+        if (!endedMain) return;
+      }
+      gestureRef.current = null;
 
       const { dx, dy, axis } = gesture;
       const duration = Date.now() - gesture.startAt;

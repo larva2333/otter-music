@@ -493,17 +493,21 @@ function CategoryPanel({
           <div />
         </button>
       ))}
-      <div className="flex h-8 items-center justify-center gap-2 pb-20 text-xs text-muted-foreground">
-        {loadingMore ? (
-          <>
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            <span>加载中...</span>
-          </>
-        ) : hasMore ? (
-          <span className="tracking-wide">上滑加载更多</span>
-        ) : (
-          <span className="tracking-wide uppercase opacity-70">没有更多了</span>
-        )}
+      <div className="pb-bottom-stack">
+        <div className="flex h-10 items-center justify-center gap-2 text-xs text-muted-foreground">
+          {loadingMore ? (
+            <>
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <span>加载中...</span>
+            </>
+          ) : hasMore ? (
+            <span className="tracking-wide">上滑加载更多</span>
+          ) : (
+            <span className="tracking-wide uppercase opacity-70">
+              没有更多了
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );

@@ -52,6 +52,8 @@ export interface RootPagerContextValue {
   cancelRootDrag: (animate: boolean) => void;
   /** 确认切换到相邻根页 */
   commitRootEdge: (fromTab: RootTabId, dir: "prev" | "next") => void;
+  /** 空闲预热边缘相邻根页面（仅展开布局不抢对齐与交互），消除首帧划入重排抖动 */
+  warmEdgeNeighbor?: (fromTab: RootTabId, dir: "prev" | "next") => void;
   /** 注册页面子 Tab 对齐器（发现页 / 歌单页用于首尾对齐） */
   registerAligner: (path: RootTabPath, aligner: RootTabAligner) => () => void;
 }

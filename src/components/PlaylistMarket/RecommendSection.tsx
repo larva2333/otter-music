@@ -216,6 +216,7 @@ export function RecommendSection({
               isPlaying={isPlaying}
               hideHeader
               showTrackCover
+              noBottomSpacer
               externalScrollRef={
                 activeScrollRef as RefObject<HTMLElement | null>
               }

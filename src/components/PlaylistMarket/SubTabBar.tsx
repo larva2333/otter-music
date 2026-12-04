@@ -29,7 +29,9 @@ export function SubTabBar({
   className,
 }: SubTabBarProps) {
   const barRef = useRef<HTMLDivElement>(null);
-  const ids = useMemo(() => tabs.map((t) => t.id), [tabs]);
+  const idsKey = tabs.map((t) => t.id).join("\0");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const ids = useMemo(() => tabs.map((t) => t.id), [idsKey]);
   const activeIndex = Math.max(
     0,
     tabs.findIndex((t) => t.id === activeId)

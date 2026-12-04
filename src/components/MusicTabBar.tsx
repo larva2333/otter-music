@@ -99,7 +99,7 @@ export function MusicTabBar() {
             <div className="relative h-5 w-5 shrink-0 flex-[0_0_20px] min-w-5 min-h-5">
               <Icon
                 className={cn(
-                  "h-full w-full transition-all",
+                  "h-full w-full transition-colors",
                   tab.id !== "mine" && "group-data-[state=active]:fill-current",
                   tab.id === "settings" &&
                     "group-data-[state=active]:[&_circle]:fill-background group-data-[state=active]:[&_circle]:stroke-background"

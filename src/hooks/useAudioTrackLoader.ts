@@ -14,7 +14,12 @@ import { shouldSkipOfficialResolve } from "@/lib/playback-access";
 import { resolveViaLxPlayback } from "@/lib/imported-sources/lx-playback";
 import { resolveViaHigequFallback } from "@/lib/higequ/higequ-fallback";
 import { resolveViaCrossPlatform } from "@/lib/cross-platform-fallback";
-import { muteAndPause, restoreVolume } from "@/lib/audio-fade";
+import {
+  fadeOutAndPause,
+  muteAndPause,
+  restoreVolume,
+  SWITCH_FADE_OUT_MS,
+} from "@/lib/audio-fade";
 import { IS_NATIVE } from "@/lib/api/config";
 
 const AUDIO_READY_TIMEOUT = 8000;
@@ -226,22 +231,22 @@ export function useAudioTrackLoader(
       const resumeTime = qualityChanged
         ? audio.currentTime
         : getState().currentAudioTime;
-      // 切歌开始就**同步**静音并暂停，不等淡出阶梯。
-      //
-      // 阶梯靠定时器推进，而切歌这一帧主线程正被封面重建 / 歌词重算占满，
-      // tick 会被推迟几百毫秒 —— 这段时间旧歌仍按原音量在响，
-      // 用户听到的就是「上一首拖出来的尾音」。写 volume 是同步生效的：
-      // 增益先归零再暂停，解码中断时输出已是静音，不会留下爆音。
-      if (!qualityChanged) muteAndPause(audio);
+      // 切歌开始就并行启动快速淡出 + 静音排空，不阻塞紧随其后的取链请求；
+      // 真正改写 audio.src 前再 await 落定，确保既平滑收音又不拖慢取链
+      const fadeOutPromise = !qualityChanged
+        ? fadeOutAndPause(audio, SWITCH_FADE_OUT_MS)
+        : Promise.resolve();
 
       /** 核心播放器加载逻辑 */
       const play = async (audioUrl: string) => {
         if (isStale()) return;
         if (audio.src !== audioUrl) {
           getState().setCurrentAudioUrl(audioUrl);
-          // 换流前同步静音：淡出用的是定时器，切歌阻塞时可能还没走完，
-          // 此时直接换 src 会按原音量硬截断 —— 爆音 + 尾音。
-          muteAndPause(audio);
+          // 等待切歌淡出与静音排空落定后再换流；若从切音质进来则先静音排空一帧
+          await fadeOutPromise;
+          if (isStale()) return;
+          await muteAndPause(audio);
+          if (isStale()) return;
           // 先清空再赋值，强制 WebView 释放旧缓冲、重置 media element 状态
           audio.src = "";
           audio.src = audioUrl;

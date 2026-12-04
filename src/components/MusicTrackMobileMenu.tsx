@@ -133,9 +133,25 @@ export function MusicTrackMobileMenu({
   const coverUrl = useMusicCover(track, open);
   const navigate = useNavigate();
   const location = useLocation();
+  const [menuMounted, setMenuMounted] = useState(open);
+  if (open && !menuMounted) {
+    setMenuMounted(true);
+  }
   const [showArtistSelection, setShowArtistSelection] = useState(false);
+  const [artistMounted, setArtistMounted] = useState(false);
+  if (showArtistSelection && !artistMounted) {
+    setArtistMounted(true);
+  }
   const [showComments, setShowComments] = useState(false);
+  const [commentsMounted, setCommentsMounted] = useState(false);
+  if (showComments && !commentsMounted) {
+    setCommentsMounted(true);
+  }
   const [showSourceSwitch, setShowSourceSwitch] = useState(false);
+  const [sourceMounted, setSourceMounted] = useState(false);
+  if (showSourceSwitch && !sourceMounted) {
+    setSourceMounted(true);
+  }
   const { push: pushExitLayer, pop: popExitLayer } = useExitLayer();
 
   // 「切换音源」是套在菜单里的二级弹窗：Android 返回键走的是 Capacitor
@@ -392,338 +408,365 @@ export function MusicTrackMobileMenu({
     onNavigate?.();
   };
 
+  const triggerButton = (
+    <Button
+      size="icon"
+      variant="ghost"
+      className={cn("h-8 w-8", triggerClassName)}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (!menuMounted) {
+          setMenuMounted(true);
+          onOpenChange(true);
+        }
+      }}
+      title="更多"
+    >
+      <MoreVertical className="h-4 w-4" />
+    </Button>
+  );
+
+  // 未点开过更多按钮之前不挂载 Vaul Drawer / Radix Dialog / CommentsDrawer，
+  // 避免几十首歌同屏渲染上百个抽屉弹窗实例导致切换/滚动阻塞。
+  if (!menuMounted && !artistMounted && !sourceMounted && !commentsMounted) {
+    return <div>{triggerButton}</div>;
+  }
+
   return (
     <div>
-      <Drawer open={open} onOpenChange={handleMenuOpenChange}>
-        <DrawerTrigger asChild>
-          <Button
-            size="icon"
-            variant="ghost"
-            className={cn("h-8 w-8", triggerClassName)}
-            onClick={(e) => e.stopPropagation()}
-            title="更多"
-          >
-            <MoreVertical className="h-4 w-4" />
-          </Button>
-        </DrawerTrigger>
-        <DrawerContent onClick={(e) => e.stopPropagation()}>
-          <DrawerTitle className="sr-only">歌曲菜单</DrawerTitle>
-          <div className="flex items-center gap-4 px-6 py-4">
-            <MusicCover
-              src={coverUrl}
-              alt={track.name}
-              className="h-16 w-16 rounded-lg shadow-md"
-              iconClassName="h-8 w-8"
-            />
-            <div className="min-w-0">
-              <div className="font-bold line-clamp-2 text-base">
-                {t2s(track.name)}
-              </div>
-              <div className="text-xs text-muted-foreground truncate">
-                {t2sArtists(track.artist).join(" / ")}
-                {track.album && ` • ${t2s(track.album)}`}
+      {menuMounted ? (
+        <Drawer open={open} onOpenChange={handleMenuOpenChange}>
+          <DrawerTrigger asChild>{triggerButton}</DrawerTrigger>
+          <DrawerContent onClick={(e) => e.stopPropagation()}>
+            <DrawerTitle className="sr-only">歌曲菜单</DrawerTitle>
+            <div className="flex items-center gap-4 px-6 py-4">
+              <MusicCover
+                src={coverUrl}
+                alt={track.name}
+                className="h-16 w-16 rounded-lg shadow-md"
+                iconClassName="h-8 w-8"
+              />
+              <div className="min-w-0">
+                <div className="font-bold line-clamp-2 text-base">
+                  {t2s(track.name)}
+                </div>
+                <div className="text-xs text-muted-foreground truncate">
+                  {t2sArtists(track.artist).join(" / ")}
+                  {track.album && ` • ${t2s(track.album)}`}
+                </div>
               </div>
             </div>
-          </div>
-          <div className="p-4 flex flex-col gap-2">
-            {onToggleLike && (
-              <ActionButton
-                icon={Heart}
-                onClick={() => {
-                  onToggleLike();
-                  onOpenChange(false);
-                }}
-                className={
-                  isFavorite ? "text-primary [&>svg]:fill-primary" : ""
-                }
-              >
-                {isFavorite ? "取消喜欢" : "喜欢"}
-              </ActionButton>
-            )}
-            {onDownload && (
-              <ActionButton
-                icon={Download}
-                onClick={() => {
-                  onDownload();
-                  onOpenChange(false);
-                }}
-              >
-                下载
-              </ActionButton>
-            )}
-            {onAddToPlaylist && (
-              <ActionButton
-                icon={ListPlus}
-                onClick={() => {
-                  onAddToPlaylist();
-                  onOpenChange(false);
-                }}
-              >
-                添加到歌单
-              </ActionButton>
-            )}
-            {onAddToNextPlay && (
-              <ActionButton
-                icon={CornerDownRight}
-                onClick={() => {
-                  onAddToNextPlay();
-                  onOpenChange(false);
-                }}
-              >
-                下一首播放
-              </ActionButton>
-            )}
-
-            {/* 播放器风格 / 歌词调整：仅播放页接入（长按封面/歌词的快捷方式） */}
-            {onOpenPlayerStyle && (
-              <ActionButton
-                icon={Palette}
-                onClick={() => {
-                  onOpenPlayerStyle();
-                  onOpenChange(false);
-                }}
-              >
-                播放器风格
-              </ActionButton>
-            )}
-            {onOpenLyricStyle && (
-              <ActionButton
-                icon={Type}
-                onClick={() => {
-                  onOpenLyricStyle();
-                  onOpenChange(false);
-                }}
-              >
-                歌词调整
-              </ActionButton>
-            )}
-
-            {/* 评论入口：评论抽屉用歌曲 id 取数据，取不到会显示「暂无评论」 */}
-            <ActionButton
-              icon={MessageCircleMore}
-              onClick={() => {
-                onOpenChange(false);
-                setShowComments(true);
-              }}
-            >
-              评论
-            </ActionButton>
-
-            {/* 除播客/Alist 外，有歌手即显示歌手入口 */}
-            {track.source !== "podcast" &&
-              track.source !== "alist" &&
-              track.artist?.length > 0 && (
+            <div className="p-4 flex flex-col gap-2">
+              {onToggleLike && (
                 <ActionButton
-                  icon={User}
+                  icon={Heart}
                   onClick={() => {
-                    if (track.artist.length > 1) {
-                      setShowArtistSelection(true);
-                    } else {
+                    onToggleLike();
+                    onOpenChange(false);
+                  }}
+                  className={
+                    isFavorite ? "text-primary [&>svg]:fill-primary" : ""
+                  }
+                >
+                  {isFavorite ? "取消喜欢" : "喜欢"}
+                </ActionButton>
+              )}
+              {onDownload && (
+                <ActionButton
+                  icon={Download}
+                  onClick={() => {
+                    onDownload();
+                    onOpenChange(false);
+                  }}
+                >
+                  下载
+                </ActionButton>
+              )}
+              {onAddToPlaylist && (
+                <ActionButton
+                  icon={ListPlus}
+                  onClick={() => {
+                    onAddToPlaylist();
+                    onOpenChange(false);
+                  }}
+                >
+                  添加到歌单
+                </ActionButton>
+              )}
+              {onAddToNextPlay && (
+                <ActionButton
+                  icon={CornerDownRight}
+                  onClick={() => {
+                    onAddToNextPlay();
+                    onOpenChange(false);
+                  }}
+                >
+                  下一首播放
+                </ActionButton>
+              )}
+
+              {/* 播放器风格 / 歌词调整：仅播放页接入（长按封面/歌词的快捷方式） */}
+              {onOpenPlayerStyle && (
+                <ActionButton
+                  icon={Palette}
+                  onClick={() => {
+                    onOpenPlayerStyle();
+                    onOpenChange(false);
+                  }}
+                >
+                  播放器风格
+                </ActionButton>
+              )}
+              {onOpenLyricStyle && (
+                <ActionButton
+                  icon={Type}
+                  onClick={() => {
+                    onOpenLyricStyle();
+                    onOpenChange(false);
+                  }}
+                >
+                  歌词调整
+                </ActionButton>
+              )}
+
+              {/* 评论入口：评论抽屉用歌曲 id 取数据，取不到会显示「暂无评论」 */}
+              <ActionButton
+                icon={MessageCircleMore}
+                onClick={() => {
+                  onOpenChange(false);
+                  setShowComments(true);
+                }}
+              >
+                评论
+              </ActionButton>
+
+              {/* 除播客/Alist 外，有歌手即显示歌手入口 */}
+              {track.source !== "podcast" &&
+                track.source !== "alist" &&
+                track.artist?.length > 0 && (
+                  <ActionButton
+                    icon={User}
+                    onClick={() => {
+                      if (track.artist.length > 1) {
+                        setShowArtistSelection(true);
+                      } else {
+                        handleSearch(
+                          track.artist[0],
+                          "artist",
+                          undefined,
+                          track.artist_ids?.[0]
+                        );
+                      }
+                    }}
+                  >
+                    歌手：{t2sArtists(track.artist).join(" / ")}
+                  </ActionButton>
+                )}
+
+              {/* 除播客/Alist 外，有专辑即显示专辑入口 */}
+              {track.source !== "podcast" &&
+                track.source !== "alist" &&
+                track.album && (
+                  <ActionButton
+                    icon={Disc}
+                    onClick={() => {
                       handleSearch(
+                        track.album!,
+                        "album",
                         track.artist[0],
-                        "artist",
-                        undefined,
-                        track.artist_ids?.[0]
+                        track.album_id
                       );
+                    }}
+                  >
+                    专辑：{track.album}
+                  </ActionButton>
+                )}
+
+              {/* Alist 音源：专辑入口跳转到所在目录 */}
+              {track.source === "alist" && track.album && (
+                <ActionButton
+                  icon={Folder}
+                  onClick={() => {
+                    const parsed = parseAlistTrackId(track.id);
+                    if (!parsed) return;
+                    onOpenChange(false);
+                    onNavigate?.();
+                    navigate(
+                      `/alist/${parsed.serverId}?path=${encodeURIComponent(
+                        track.album
+                      )}`
+                    );
+                  }}
+                >
+                  目录：
+                  {track.album.split("/").filter(Boolean).pop() || track.album}
+                </ActionButton>
+              )}
+
+              {/* 音源显示：local/podcast/alist 无搜索能力，不可切换 */}
+              <Button
+                variant="ghost"
+                className="justify-start w-full"
+                disabled={!canSwitchSource}
+                onClick={() => setShowSourceSwitch(true)}
+              >
+                <Link2 className="mr-2 h-4 w-4 shrink-0" />
+                <span className="flex min-w-0 items-center gap-1 truncate">
+                  音源：
+                  <TrackSourceLabel track={track} />
+                </span>
+              </Button>
+
+              {onRemove && (
+                <ActionButton
+                  icon={Trash2}
+                  className="text-destructive hover:text-destructive"
+                  onClick={async () => {
+                    onOpenChange(false);
+                    if (
+                      !confirmRemove ||
+                      (await confirmDialog({
+                        title: `确定${removeLabel}《${t2s(track.name)}》吗？`,
+                        destructive: true,
+                        confirmText: removeLabel,
+                      }))
+                    ) {
+                      onRemove();
                     }
                   }}
                 >
-                  歌手：{t2sArtists(track.artist).join(" / ")}
+                  {removeLabel}
                 </ActionButton>
               )}
 
-            {/* 除播客/Alist 外，有专辑即显示专辑入口 */}
-            {track.source !== "podcast" &&
-              track.source !== "alist" &&
-              track.album && (
-                <ActionButton
-                  icon={Disc}
-                  onClick={() => {
-                    handleSearch(
-                      track.album!,
-                      "album",
-                      track.artist[0],
-                      track.album_id
-                    );
-                  }}
-                >
-                  专辑：{track.album}
-                </ActionButton>
+              {customActions && (
+                <div className="flex flex-col gap-2">{customActions}</div>
               )}
+            </div>
+          </DrawerContent>
+        </Drawer>
+      ) : (
+        triggerButton
+      )}
 
-            {/* Alist 音源：专辑入口跳转到所在目录 */}
-            {track.source === "alist" && track.album && (
-              <ActionButton
-                icon={Folder}
-                onClick={() => {
-                  const parsed = parseAlistTrackId(track.id);
-                  if (!parsed) return;
-                  onOpenChange(false);
-                  onNavigate?.();
-                  navigate(
-                    `/alist/${parsed.serverId}?path=${encodeURIComponent(
-                      track.album
-                    )}`
-                  );
-                }}
-              >
-                目录：
-                {track.album.split("/").filter(Boolean).pop() || track.album}
-              </ActionButton>
-            )}
-
-            {/* 音源显示：local/podcast/alist 无搜索能力，不可切换 */}
-            <Button
-              variant="ghost"
-              className="justify-start w-full"
-              disabled={!canSwitchSource}
-              onClick={() => setShowSourceSwitch(true)}
-            >
-              <Link2 className="mr-2 h-4 w-4 shrink-0" />
-              <span className="flex min-w-0 items-center gap-1 truncate">
-                音源：
-                <TrackSourceLabel track={track} />
-              </span>
-            </Button>
-
-            {onRemove && (
-              <ActionButton
-                icon={Trash2}
-                className="text-destructive hover:text-destructive"
-                onClick={async () => {
-                  onOpenChange(false);
-                  if (
-                    !confirmRemove ||
-                    (await confirmDialog({
-                      title: `确定${removeLabel}《${t2s(track.name)}》吗？`,
-                      destructive: true,
-                      confirmText: removeLabel,
-                    }))
-                  ) {
-                    onRemove();
-                  }
-                }}
-              >
-                {removeLabel}
-              </ActionButton>
-            )}
-
-            {customActions && (
-              <div className="flex flex-col gap-2">{customActions}</div>
-            )}
-          </div>
-        </DrawerContent>
-      </Drawer>
-
-      <Dialog open={showArtistSelection} onOpenChange={setShowArtistSelection}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>选择歌手</DialogTitle>
-          </DialogHeader>
-          <div className="flex flex-col gap-2">
-            {track.artist.map((artist, index) => (
-              <Button
-                key={artist}
-                variant="ghost"
-                className="justify-start w-full"
-                onClick={() =>
-                  handleSearch(
-                    artist,
-                    "artist",
-                    undefined,
-                    track.artist_ids?.[index]
-                  )
-                }
-              >
-                <User className="mr-2 h-4 w-4" />
-                {artist}
-              </Button>
-            ))}
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={showSourceSwitch} onOpenChange={setShowSourceSwitch}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>切换音源</DialogTitle>
-          </DialogHeader>
-          <div className="flex flex-col gap-2">
-            {getAllVisibleSourcesForSwitch().map((source) => {
-              const isCurrent = source === track.source;
-              return (
+      {(showArtistSelection || artistMounted) && (
+        <Dialog
+          open={showArtistSelection}
+          onOpenChange={setShowArtistSelection}
+        >
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>选择歌手</DialogTitle>
+            </DialogHeader>
+            <div className="flex flex-col gap-2">
+              {track.artist.map((artist, index) => (
                 <Button
-                  key={source}
+                  key={artist}
                   variant="ghost"
-                  className={cn(
-                    "justify-start w-full",
-                    isCurrent && "text-primary"
-                  )}
-                  disabled={isCurrent}
-                  onClick={async () => {
-                    setShowSourceSwitch(false);
-                    onOpenChange(false);
-                    // 换源后立即播放：不在队列时插入当前列表，已在队列时定位播放
-                    await handleAutoMatch(
-                      track,
-                      source,
-                      location.pathname,
+                  className="justify-start w-full"
+                  onClick={() =>
+                    handleSearch(
+                      artist,
+                      "artist",
                       undefined,
-                      true
-                    );
-                  }}
+                      track.artist_ids?.[index]
+                    )
+                  }
                 >
-                  {isCurrent ? (
-                    <Check className="mr-2 h-4 w-4" />
-                  ) : (
-                    <Link2 className="mr-2 h-4 w-4" />
-                  )}
-                  {getSourceLabel(source)}
+                  <User className="mr-2 h-4 w-4" />
+                  {artist}
                 </Button>
-              );
-            })}
+              ))}
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
 
-            {lxSwitchTargets.length > 0 && (
-              <>
-                <div className="pt-2 text-xs text-muted-foreground">
-                  洛雪源取链 · 给当前这首换一条直链
-                </div>
-                {!trackLxPlatform && (
-                  <div className="px-1 pb-1 text-xs text-muted-foreground">
-                    当前曲目来源（{getSourceLabel(track.source)}
-                    ）没有对应的洛雪平台
-                  </div>
-                )}
-                {lxSwitchTargets.map(({ source, supported }) => (
+      {(showSourceSwitch || sourceMounted) && (
+        <Dialog open={showSourceSwitch} onOpenChange={setShowSourceSwitch}>
+          <DialogContent>
+            <DialogHeader>
+              <DialogTitle>切换音源</DialogTitle>
+            </DialogHeader>
+            <div className="flex flex-col gap-2">
+              {getAllVisibleSourcesForSwitch().map((source) => {
+                const isCurrent = source === track.source;
+                return (
                   <Button
-                    key={source.id}
+                    key={source}
                     variant="ghost"
-                    className="justify-start w-full"
-                    disabled={!supported}
-                    onClick={() => playWithLxSource(source)}
-                  >
-                    <Zap className="mr-2 h-4 w-4 shrink-0" />
-                    <span className="truncate">
-                      {getSourceLabel(source.id)}
-                    </span>
-                    {!supported && (
-                      <span className="ml-auto shrink-0 text-xs text-muted-foreground">
-                        不支持当前平台
-                      </span>
+                    className={cn(
+                      "justify-start w-full",
+                      isCurrent && "text-primary"
                     )}
+                    disabled={isCurrent}
+                    onClick={async () => {
+                      setShowSourceSwitch(false);
+                      onOpenChange(false);
+                      // 换源后立即播放：不在队列时插入当前列表，已在队列时定位播放
+                      await handleAutoMatch(
+                        track,
+                        source,
+                        location.pathname,
+                        undefined,
+                        true
+                      );
+                    }}
+                  >
+                    {isCurrent ? (
+                      <Check className="mr-2 h-4 w-4" />
+                    ) : (
+                      <Link2 className="mr-2 h-4 w-4" />
+                    )}
+                    {getSourceLabel(source)}
                   </Button>
-                ))}
-              </>
-            )}
-          </div>
-        </DialogContent>
-      </Dialog>
+                );
+              })}
 
-      <MusicCommentsDrawer
-        track={track}
-        open={showComments}
-        onOpenChange={setShowComments}
-      />
+              {lxSwitchTargets.length > 0 && (
+                <>
+                  <div className="pt-2 text-xs text-muted-foreground">
+                    洛雪源取链 · 给当前这首换一条直链
+                  </div>
+                  {!trackLxPlatform && (
+                    <div className="px-1 pb-1 text-xs text-muted-foreground">
+                      当前曲目来源（{getSourceLabel(track.source)}
+                      ）没有对应的洛雪平台
+                    </div>
+                  )}
+                  {lxSwitchTargets.map(({ source, supported }) => (
+                    <Button
+                      key={source.id}
+                      variant="ghost"
+                      className="justify-start w-full"
+                      disabled={!supported}
+                      onClick={() => playWithLxSource(source)}
+                    >
+                      <Zap className="mr-2 h-4 w-4 shrink-0" />
+                      <span className="truncate">
+                        {getSourceLabel(source.id)}
+                      </span>
+                      {!supported && (
+                        <span className="ml-auto shrink-0 text-xs text-muted-foreground">
+                          不支持当前平台
+                        </span>
+                      )}
+                    </Button>
+                  ))}
+                </>
+              )}
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
+
+      {(showComments || commentsMounted) && (
+        <MusicCommentsDrawer
+          track={track}
+          open={showComments}
+          onOpenChange={setShowComments}
+        />
+      )}
     </div>
   );
 }

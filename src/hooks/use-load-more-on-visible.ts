@@ -54,6 +54,7 @@ export function useLoadMoreOnVisible({
   useEffect(() => {
     if (!enabled) return;
     let stopped = false;
+    let cachedRoot: Element | null | undefined;
 
     const check = () => {
       if (stopped) return;
@@ -66,7 +67,12 @@ export function useLoadMoreOnVisible({
       // 横向完全在屏幕外（分页 pane 还在隔壁页），不预加载
       if (box.right <= 0 || box.left >= window.innerWidth) return;
 
-      const rootEl = rootRef.current ?? findScrollParent(el);
+      if (rootRef.current) {
+        cachedRoot = rootRef.current;
+      } else if (!cachedRoot || !cachedRoot.isConnected) {
+        cachedRoot = findScrollParent(el);
+      }
+      const rootEl = cachedRoot;
       const top = rootEl ? rootEl.getBoundingClientRect().top : 0;
       const bottom = rootEl
         ? rootEl.getBoundingClientRect().bottom

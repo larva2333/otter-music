@@ -10,13 +10,13 @@ export function useDelayedLoading(isLoading: boolean, delayMs = 300): boolean {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    if (!isLoading) {
-      setVisible(false);
-      return;
-    }
+    if (!isLoading) return;
     const timer = window.setTimeout(() => setVisible(true), delayMs);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      setVisible(false);
+    };
   }, [isLoading, delayMs]);
 
-  return visible;
+  return isLoading && visible;
 }

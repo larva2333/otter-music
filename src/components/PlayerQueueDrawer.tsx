@@ -132,6 +132,8 @@ function QueueTrackItem({
   );
 }
 
+const QUEUE_TABS = ["queue", "history"] as const;
+
 export function PlayerQueueDrawer({
   queue,
   currentIndex,
@@ -157,7 +159,6 @@ export function PlayerQueueDrawer({
 
   // 标题 tab 的选中横线：与 SubTabBar 同一套平滑滑块，切换只变颜色、横线跟手落位
   const tabsRef = useRef<HTMLDivElement>(null);
-  const tabIds = ["queue", "history"] as const;
   const activeTabIndex = activeTab === "queue" ? 0 : 1;
   const {
     indicatorRef,
@@ -168,7 +169,7 @@ export function PlayerQueueDrawer({
   } = useTabIndicatorSync({
     barRef: tabsRef,
     activeIndex: activeTabIndex,
-    ids: tabIds,
+    ids: QUEUE_TABS,
     attrName: "data-queue-tab",
   });
   const prevTabIndexRef = useRef(activeTabIndex);
@@ -193,11 +194,11 @@ export function PlayerQueueDrawer({
   usePagerSwipe(
     { viewportRef: pagerViewportRef, trackRef: pagerTrackRef },
     {
-      count: tabIds.length,
+      count: QUEUE_TABS.length,
       index: activeTabIndex,
       enabled: open && viewportReady,
       onChange: (idx) => {
-        const next = tabIds[idx];
+        const next = QUEUE_TABS[idx];
         if (next) setActiveTab(next);
       },
       onTrackDrag: handleTrackDrag,
@@ -217,8 +218,9 @@ export function PlayerQueueDrawer({
   const virtualizerOpts = {
     estimateSize: () => ROW_HEIGHT,
     overscan: 6,
-    // 首行与标题栏下方的分隔线留出间距，不贴着
+    // 首行与标题栏下方的分隔线留出间距，末行留出呼吸间距不贴底边
     paddingStart: 8,
+    paddingEnd: 12,
     initialRect: { width: 0, height: 600 },
   };
   const queueVirtualizer = useVirtualizer({

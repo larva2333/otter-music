@@ -43,8 +43,10 @@ export function useTabIndicatorSync(options: {
   const [readyRect, setReadyRect] = useState<TabIndicatorRect | null>(null);
   const [barWidth, setBarWidth] = useState<number>(0);
 
+  const idsKey = ids.join("\0");
   const idsRef = useRef(ids);
   const activeIndexRef = useRef(activeIndex);
+  const lastBarWidthRef = useRef(0);
   useEffect(() => {
     idsRef.current = ids;
     activeIndexRef.current = activeIndex;
@@ -84,7 +86,7 @@ export function useTabIndicatorSync(options: {
 
   const measureAll = useCallback(() => {
     const bar = barRef.current;
-    if (!bar) return;
+    if (!bar || bar.clientWidth <= 0) return;
     const rects = idsRef.current.map((id) => {
       const btn = bar.querySelector<HTMLElement>(`[${attrName}="${id}"]`);
       if (!btn || btn.offsetWidth === 0) return null;
@@ -96,6 +98,7 @@ export function useTabIndicatorSync(options: {
     });
     metricsRef.current = rects;
     if (bar.scrollWidth > 0) {
+      lastBarWidthRef.current = bar.clientWidth;
       setBarWidth((prev) =>
         prev === bar.scrollWidth ? prev : bar.scrollWidth
       );
@@ -111,13 +114,23 @@ export function useTabIndicatorSync(options: {
     }
   }, [attrName, barRef, applyRect, scrollButtonIntoView]);
 
+  // 仅在 ids 内容真正变化或 bar 尺寸真实变化时重测；
+  // 不把 activeIndex 和引用不稳定的 ids 数组放进依赖，避免任意切换根 Tab 时
+  // 触发全页面 1500+ 节点在动画帧内强制重排。
   useEffect(() => {
     const raf = requestAnimationFrame(measureAll);
     window.addEventListener("resize", measureAll);
     const bar = barRef.current;
     const ro =
       bar && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(measureAll)
+        ? new ResizeObserver((entries) => {
+            const width =
+              entries[0]?.contentRect?.width ?? bar.clientWidth ?? 0;
+            if (width <= 0 || Math.abs(width - lastBarWidthRef.current) < 1) {
+              return;
+            }
+            measureAll();
+          })
         : null;
     if (bar) ro?.observe(bar);
     return () => {
@@ -125,7 +138,23 @@ export function useTabIndicatorSync(options: {
       window.removeEventListener("resize", measureAll);
       ro?.disconnect();
     };
-  }, [measureAll, barRef, ids, activeIndex]);
+  }, [measureAll, barRef, idsKey]);
+
+  // 仅 activeIndex 变化时优先走缓存 rects 移动滑块，免去全量 DOM 测量；缓存未就绪再补测一次
+  useEffect(() => {
+    const currentRect = metricsRef.current[activeIndex] ?? null;
+    if (currentRect) {
+      const shouldAnimate = hasMeasuredRef.current;
+      hasMeasuredRef.current = true;
+      if (Date.now() >= settlingUntilRef.current) {
+        applyRect(currentRect, shouldAnimate);
+        scrollButtonIntoView(currentRect, false);
+      }
+      return;
+    }
+    const raf = requestAnimationFrame(measureAll);
+    return () => cancelAnimationFrame(raf);
+  }, [activeIndex, applyRect, scrollButtonIntoView, measureAll]);
 
   // 拖动过程中实时插值平移指示器与反向镜像文字层（直接写 DOM，0 React re-render）
   const handleTrackDrag = useCallback((index: number, ratio: number) => {

@@ -82,6 +82,7 @@ export function QqAlbumDetail({
         <MusicTrackList
           tracks={filteredTracks}
           scrollContainerRef={scrollRef}
+          noBottomSpacer
           onPlay={(track) => onPlay(track, tracks)}
           currentTrackId={currentTrackId}
           isPlaying={isPlaying}

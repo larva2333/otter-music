@@ -3,7 +3,6 @@
 import React, {
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -118,15 +117,11 @@ import { usePagerSwipe } from "@/hooks/use-pager-swipe";
 import { useIsRootTabActive, useRootPager } from "@/hooks/use-root-pager";
 import { useTabIndicatorSync } from "@/hooks/use-tab-indicator-sync";
 import { useLoadMoreOnVisible } from "@/hooks/use-load-more-on-visible";
-import { useBottomOverlapSpacer } from "@/hooks/useBottomOverlapSpacer";
+import { useShortListScrollLock } from "@/hooks/useShortListScrollLock";
 import { useTabReclick } from "@/hooks/use-tab-reclick";
 import { useSearchBackClear } from "@/hooks/useSearchBackClear";
 import { useExitLayerStore } from "@/hooks/useExitLayer";
 import { setDragSelecting } from "@/hooks/gesture-axis";
-import {
-  saveScrollPositions,
-  restoreScrollPositions,
-} from "@/lib/scroll-snapshot";
 import { cn } from "@/lib/utils";
 import type { MusicSource, MusicTrack, Playlist } from "@/types/music";
 import { t2s } from "@/lib/utils/t2s";
@@ -637,45 +632,23 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
   }
   const mineHasMore = mineVisible < filteredPlaylists.length;
   const mineSentinelRef = useRef<HTMLDivElement>(null);
+  const isPageActive = useIsRootTabActive("mine");
   // 用哨兵进入视口触发加载，绕开 scroll 事件在嵌套滚动容器里监听不到的问题
   useLoadMoreOnVisible({
     sentinelRef: mineSentinelRef,
     rootRef: minePaneRef,
-    enabled: mineHasMore,
+    enabled: mineHasMore && isPageActive && activeTab === "mine",
     onLoadMore: () =>
       setMineVisible((c) =>
         Math.min(c + MINE_LIST_PAGE_SIZE, filteredPlaylists.length)
       ),
   });
-  const mineBottomSpacerHeight = useBottomOverlapSpacer({
+  useShortListScrollLock({
     scrollRef: minePaneRef,
     contentRef: mineContentRef,
     itemCount: Math.min(mineVisible, filteredPlaylists.length),
-    active: activeTab === "mine",
+    active: isPageActive && activeTab === "mine",
   });
-
-  // 歌单项本身放得下时不让面板滚动：面板底部有 144px 留白（给播放条让位），
-  // 它被算进 scrollHeight，导致 9 个歌单时也能上滑 8px。扣掉留白判断真实内容
-  // 是否溢出，没溢出就锁住，被"吃掉"的只是留白，歌单项一项都不会少。
-  useEffect(() => {
-    const el = minePaneRef.current;
-    if (!el) return;
-    const apply = () => {
-      const pad = parseFloat(getComputedStyle(el).paddingBottom) || 0;
-      const fits = el.scrollHeight - pad <= el.clientHeight + 1;
-      el.style.overflowY = fits ? "hidden" : "";
-      if (fits) el.scrollTop = 0;
-    };
-    apply();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(apply);
-    ro.observe(el);
-    Array.from(el.children).forEach((c) => ro.observe(c));
-    return () => {
-      ro.disconnect();
-      el.style.overflowY = "";
-    };
-  }, [mineVisible, normalizedQuery, filteredPlaylists.length]);
 
   /* 切 type 的唯一入口：同时把目标面板标记为「已挂载」，两件事在同一次
      setState 批次里，面板不会晚一帧才出现。 */
@@ -690,7 +663,6 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
   );
   const rootEdge = useRootTabSwipe("mine");
   const rootPager = useRootPager();
-  const isPageActive = useIsRootTabActive("mine");
 
   useSearchBackClear({
     enabled: isPageActive && activeTab === "mine",
@@ -713,38 +685,6 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
     const matched = MINE_TYPE_IDS.find((id) => id === requestedType);
     if (matched) activateTab(matched);
   }
-
-  // 跨页滑动对齐协议：从喜欢滑入对齐首个 type（mine），从设置滑入对齐末尾 type（local）
-  useEffect(() => {
-    if (!rootPager) return;
-    return rootPager.registerAligner("/mine", {
-      previewAlign: (edge) => {
-        const target =
-          edge === "start"
-            ? MINE_TYPE_IDS[0]
-            : MINE_TYPE_IDS[MINE_TYPE_IDS.length - 1];
-        if (
-          savedTabBeforeAlignRef.current === null &&
-          activeTabRef.current !== target
-        ) {
-          savedTabBeforeAlignRef.current = activeTabRef.current;
-        }
-        if (activeTabRef.current !== target) {
-          activateTab(target);
-        }
-      },
-      cancelAlign: () => {
-        const prev = savedTabBeforeAlignRef.current;
-        savedTabBeforeAlignRef.current = null;
-        if (prev && prev !== activeTabRef.current) {
-          activateTab(prev);
-        }
-      },
-      commitAlign: () => {
-        savedTabBeforeAlignRef.current = null;
-      },
-    });
-  }, [rootPager, activateTab]);
 
   /** 手势锁定横向后提前挂载相邻页，滑出来时直接是真实内容而不是骨架 */
   const ensureVisited = useCallback((index: number) => {
@@ -777,22 +717,15 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
     return () => cancelAnimationFrame(raf);
   }, [isPageActive, visitedTabs]);
 
-  // 非邻近面板用 hidden 移出渲染树，切出前保存 scrollTop、切近时同步还原
-  const prevMineIdxRef = useRef(activeIndex);
-  useLayoutEffect(() => {
-    const prevIdx = prevMineIdxRef.current;
-    prevMineIdxRef.current = activeIndex;
-    const track = trackRef.current;
-    if (!track || prevIdx === activeIndex) return;
-    Array.from(track.children).forEach((shell, idx) => {
-      const inner = shell.firstElementChild as HTMLElement | null;
-      if (!inner) return;
-      const wasNear = Math.abs(idx - prevIdx) <= 1;
-      const isNear = Math.abs(idx - activeIndex) <= 1;
-      if (wasNear && !isNear) saveScrollPositions(inner);
-      else if (!wasNear && isNear) restoreScrollPositions(inner);
-    });
-  }, [activeIndex]);
+  // 处于最后一个子 Tab「本地音乐」时，空闲提前预热右侧相邻的「设置」槽位，
+  // 让从「本地音乐」左滑进入「设置」第一帧零重排抖动。
+  useEffect(() => {
+    if (!isPageActive || activeTab !== "local") return;
+    const timer = window.setTimeout(() => {
+      rootPager?.warmEdgeNeighbor?.("mine", "next");
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [isPageActive, activeTab, rootPager]);
 
   const {
     indicatorRef,
@@ -808,6 +741,38 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
     ids: MINE_TYPE_IDS,
     attrName: "data-tab-id",
   });
+
+  // 跨页滑动对齐协议：从喜欢滑入对齐首个 type（mine），从设置滑入对齐末尾 type（local）
+  useEffect(() => {
+    if (!rootPager) return;
+    return rootPager.registerAligner("/mine", {
+      previewAlign: (edge) => {
+        const target =
+          edge === "start"
+            ? MINE_TYPE_IDS[0]
+            : MINE_TYPE_IDS[MINE_TYPE_IDS.length - 1];
+        if (
+          savedTabBeforeAlignRef.current === null &&
+          activeTabRef.current !== target
+        ) {
+          savedTabBeforeAlignRef.current = activeTabRef.current;
+        }
+        if (activeTabRef.current !== target) {
+          activateTab(target);
+        }
+      },
+      cancelAlign: () => {
+        const prev = savedTabBeforeAlignRef.current;
+        savedTabBeforeAlignRef.current = null;
+        if (prev && prev !== activeTabRef.current) {
+          activateTab(prev);
+        }
+      },
+      commitAlign: () => {
+        savedTabBeforeAlignRef.current = null;
+      },
+    });
+  }, [rootPager, activateTab]);
 
   // 顶部 tab 固定，只平移下面 4 页的轨道；到两端时联动根级轨道整页（含 tab）滑出，
   // 真实露出相邻根页的内容。
@@ -1316,12 +1281,7 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
           >
             {/* 我的歌单 */}
             <div className="h-full w-full shrink-0">
-              <div
-                className={cn(
-                  "flex h-full w-full flex-col [contain:layout_style_paint]",
-                  Math.abs(0 - activeIndex) > 1 && "hidden"
-                )}
-              >
+              <div className="flex h-full w-full flex-col [contain:layout_style_paint]">
                 {visitedTabs.has("mine") ? (
                   <div
                     data-mine-pane="mine"
@@ -1850,13 +1810,10 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                           </>
                         )}
                       </div>
-                      {mineBottomSpacerHeight > 0 && (
-                        <div
-                          aria-hidden
-                          className="shrink-0 pointer-events-none"
-                          style={{ height: mineBottomSpacerHeight }}
-                        />
-                      )}
+                      <div
+                        aria-hidden
+                        className="h-bottom-stack pointer-events-none"
+                      />
                     </div>
                   </div>
                 ) : (
@@ -1867,12 +1824,7 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
 
             {/* 播放列表 */}
             <div className="h-full w-full shrink-0">
-              <div
-                className={cn(
-                  "flex h-full w-full flex-col [contain:layout_style_paint]",
-                  Math.abs(1 - activeIndex) > 1 && "hidden"
-                )}
-              >
+              <div className="flex h-full w-full flex-col [contain:layout_style_paint]">
                 {visitedTabs.has("queue") ? (
                   <div
                     data-mine-pane="queue"
@@ -1882,6 +1834,7 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                   >
                     <QueuePage
                       embedded
+                      active={isPageActive && activeTab === "queue"}
                       queue={queue}
                       onReorder={(newOrder) =>
                         useMusicStore.getState().reorderQueue(newOrder)
@@ -1903,12 +1856,7 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
 
             {/* 播放历史 */}
             <div className="h-full w-full shrink-0">
-              <div
-                className={cn(
-                  "flex h-full w-full flex-col [contain:layout_style_paint]",
-                  Math.abs(2 - activeIndex) > 1 && "hidden"
-                )}
-              >
+              <div className="flex h-full w-full flex-col [contain:layout_style_paint]">
                 {visitedTabs.has("history") ? (
                   <div
                     data-mine-pane="history"
@@ -1921,6 +1869,7 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                     <MusicPlaylistView
                       title="播放历史"
                       compactHeader
+                      active={isPageActive && activeTab === "history"}
                       showInlineCover
                       incrementalBatch={40}
                       tracks={history}
@@ -1967,12 +1916,7 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
 
             {/* 本地音乐 */}
             <div className="h-full w-full shrink-0">
-              <div
-                className={cn(
-                  "flex h-full w-full flex-col [contain:layout_style_paint]",
-                  Math.abs(3 - activeIndex) > 1 && "hidden"
-                )}
-              >
+              <div className="flex h-full w-full flex-col [contain:layout_style_paint]">
                 {visitedTabs.has("local") ? (
                   <div
                     data-mine-pane="local"
@@ -1982,6 +1926,7 @@ export function MinePage({ onSelectPlaylist }: MinePageProps) {
                   >
                     <LocalMusicPage
                       embedded
+                      active={isPageActive && activeTab === "local"}
                       onPlay={handlePlay}
                       currentTrackId={currentTrackId}
                       isPlaying={isPlaying}

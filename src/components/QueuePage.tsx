@@ -19,6 +19,8 @@ interface QueuePageProps {
   embedded?: boolean;
   /** 拖拽排序回调，传入后多选态出现拖拽把手 */
   onReorder?: (newOrder: MusicTrack[]) => void;
+  /** 所在页面/Tab 是否处于激活态 */
+  active?: boolean;
 }
 
 export function QueuePage({
@@ -31,6 +33,7 @@ export function QueuePage({
   onBack,
   embedded,
   onReorder,
+  active,
 }: QueuePageProps) {
   const clearButton =
     queue.length > 0 ? (
@@ -70,6 +73,7 @@ export function QueuePage({
       onRemove={onRemove}
       currentTrackId={currentTrackId}
       isPlaying={isPlaying}
+      active={active}
       action={embedded ? clearButton : undefined}
     />
   );

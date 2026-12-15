@@ -418,6 +418,9 @@ export default defineConfig({
     environment: "jsdom",
     globals: true,
     setupFiles: "./src/test/setup.ts",
+    // 默认按 CPU 核数起大量 forks，Windows 上偶发 worker 启动超时
+    // （测试全部通过但进程以 1 退出，pre-push 被拦）；限制并发后更稳也更快
+    maxWorkers: 4,
   },
   server: {
     // ! 应优先使用正则表达式避免因为前缀匹配和顺序而匹配错误

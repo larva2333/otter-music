@@ -87,6 +87,8 @@ export function IssueLogs() {
         }
         onClick={() => handleOpen(true)}
         showChevron
+        // 右侧「N 条 / 暂无」只是展示，点它也要能打开日志抽屉
+        actionPassThrough
       />
 
       <Drawer open={isOpen} onOpenChange={handleOpen}>

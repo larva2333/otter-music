@@ -69,6 +69,31 @@ export function isTextInputTarget(target: Element | null): boolean {
   return Boolean(target.closest("input, textarea, select"));
 }
 
+/**
+ * 抽屉/弹窗（Portal 到 body）层选择器。
+ * 这些层在 React 树里仍是触发方的后代，合成事件会继续冒泡到外层行/播放条；
+ * 外层手势必须按 target 跳过，而不能用 stopPropagation —— 截断原生冒泡会让
+ * document 上的 touchstart 监听（react-remove-scroll 记录滚动起点）收不到事件，
+ * 进而把抽屉内列表的 touchmove 全部 preventDefault，表现为「评论没法滚动」。
+ */
+const OVERLAY_LAYER_SELECTOR = [
+  '[data-slot="drawer-content"]',
+  '[data-slot="drawer-overlay"]',
+  '[data-slot="dialog-content"]',
+  '[data-slot="dialog-overlay"]',
+  "[data-vaul-drawer]",
+  "[data-vaul-drawer-overlay]",
+  '[role="dialog"]',
+  '[role="alertdialog"]',
+].join(", ");
+
+/** 触摸/点击目标是否落在抽屉、弹窗等浮层内 */
+export function isInsideOverlayLayer(target: EventTarget | null): boolean {
+  if (!target || typeof (target as Element).closest !== "function")
+    return false;
+  return Boolean((target as Element).closest(OVERLAY_LAYER_SELECTOR));
+}
+
 /** 播放条上下边缘保护带高度（px）：手指贴近播放条上下缘滑动时不触发页面侧滑 */
 const NOW_PLAYING_GUARD_TOP_PX = 24;
 const NOW_PLAYING_GUARD_BOTTOM_PX = 24;

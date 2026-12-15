@@ -94,6 +94,49 @@ export function isFlacStreamUrl(url: string, audioFormat?: string): boolean {
 }
 
 /**
+ * 投放代理流能否从曲中起点续播（startRatio 偏移）。
+ *
+ * - MP3：CastProxyServer 按字节比近似 + 帧同步对齐截断；
+ * - M4A/MP4：CastProxyServer 用系统 MediaExtractor 从目标时间重新封装短 M4A；
+ * - FLAC/AAC 等：切开后无法解码，本地代理不能安全偏移，需由音箱原生跳转兜底
+ *  （进度以音箱实际位置为准，避免声音从头播而进度/歌词停在旧位置）。
+ */
+export function supportsCastStartOffset(
+  url: string,
+  audioFormat?: string
+): boolean {
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  const pathOnly = lower.split("?")[0] ?? lower;
+  if (
+    pathOnly.endsWith(".mp3") ||
+    pathOnly.endsWith(".m4a") ||
+    pathOnly.endsWith(".mp4")
+  ) {
+    return true;
+  }
+  if (
+    pathOnly.endsWith(".flac") ||
+    pathOnly.endsWith(".aac") ||
+    pathOnly.endsWith(".ogg") ||
+    pathOnly.endsWith(".wav") ||
+    pathOnly.endsWith(".m4s")
+  ) {
+    return false;
+  }
+  if (
+    lower.includes("format$mp3") ||
+    lower.includes("format=mp3") ||
+    lower.includes("format$m4a") ||
+    lower.includes("format=m4a")
+  ) {
+    return true;
+  }
+  const fmt = audioFormat?.toLowerCase();
+  return fmt === "mp3" || fmt === "m4a" || fmt === "mp4";
+}
+
+/**
  * 判断音频地址是否必须经过手机局域网代理中转才能被小爱音箱拉取
  */
 export function shouldProxyCastUrl(
@@ -124,10 +167,16 @@ export function shouldProxyCastUrl(
 export async function prepareCastUrl(
   audioUrl: string,
   proxyAllStreams: boolean,
-  startRatio?: number
+  startRatio?: number,
+  forceNewStream = false,
+  startTimeMs?: number
 ): Promise<string> {
   const needsOffsetProxy = typeof startRatio === "number" && startRatio > 0.005;
-  if (!needsOffsetProxy && !shouldProxyCastUrl(audioUrl, proxyAllStreams)) {
+  if (
+    !needsOffsetProxy &&
+    !forceNewStream &&
+    !shouldProxyCastUrl(audioUrl, proxyAllStreams)
+  ) {
     return audioUrl;
   }
   if (!isXiaoAiSupported()) {
@@ -136,6 +185,9 @@ export async function prepareCastUrl(
   const res = await XiaoAi.registerCastStream({
     url: audioUrl,
     ...(needsOffsetProxy ? { startRatio } : {}),
+    ...(startTimeMs && startTimeMs > 0
+      ? { startTimeMs: Math.round(startTimeMs) }
+      : {}),
   });
   return res.proxyUrl;
 }
@@ -358,8 +410,10 @@ export async function playByUrl(
   hardware?: string,
   forceCompatibility?: boolean
 ): Promise<void> {
+  // 每次推流都用唯一的 audio_id：部分型号（如 L05C）的兼容播放接口
+  // 会把相同 audio_id 当成「同一首」直接忽略，切歌/重播就不会生效
+  const audioId = String(Date.now());
   if (shouldUsePlayMusicApi(hardware, forceCompatibility)) {
-    const audioId = "1582971365183456177";
     const music = {
       payload: {
         audio_type: "",
@@ -370,7 +424,7 @@ export async function playByUrl(
               cp: {
                 album_id: "-1",
                 episode_index: 0,
-                id: "355454500",
+                id: audioId,
                 name: "xiaowei",
               },
             },

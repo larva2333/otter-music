@@ -107,6 +107,13 @@ export interface PlaybackSlice {
   maxConsecutiveFailures: number;
   urlRecoveryKey: number;
   incrementUrlRecoveryKey: () => void;
+  /** 投放切回本机时直接复用已有直链的恢复请求（运行期字段，不持久化） */
+  localResumeKey: number;
+  localResumeUrl: string | null;
+  /** 接管直链后是否立即起播（投放中暂停时切回本机只对齐进度、不自动出声） */
+  localResumeAutoplay: boolean;
+  requestLocalPlayback: (url: string, autoplay?: boolean) => void;
+  clearLocalResumeUrl: () => void;
   setVolume: (volume: number) => void;
   toggleRepeat: () => void;
   toggleShuffle: () => void;
@@ -173,6 +180,9 @@ export const createPlaybackSlice: StateCreator<
   consecutiveFailures: 0,
   maxConsecutiveFailures: 3,
   urlRecoveryKey: 0,
+  localResumeKey: 0,
+  localResumeUrl: null,
+  localResumeAutoplay: true,
   coverUrl: null,
   setVolume: (volume) => set({ volume }),
   toggleRepeat: () => set((s) => ({ isRepeat: !s.isRepeat })),
@@ -217,6 +227,14 @@ export const createPlaybackSlice: StateCreator<
   setCoverUrl: (coverUrl) => set({ coverUrl }),
   incrementUrlRecoveryKey: () =>
     set((s) => ({ urlRecoveryKey: s.urlRecoveryKey + 1 })),
+  requestLocalPlayback: (url, autoplay = true) =>
+    set((s) => ({
+      localResumeUrl: url,
+      localResumeAutoplay: autoplay,
+      localResumeKey: s.localResumeKey + 1,
+    })),
+  clearLocalResumeUrl: () =>
+    set({ localResumeUrl: null, localResumeAutoplay: true }),
   incrementFailures: () => {
     const f = get().consecutiveFailures + 1;
     set({ consecutiveFailures: f });

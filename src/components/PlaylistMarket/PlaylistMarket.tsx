@@ -653,7 +653,7 @@ export function PlaylistMarket() {
     <div className="flex flex-col h-full bg-background/50">
       <header
         data-tap-top=""
-        className="sticky top-0 z-20 shrink-0 bg-background border-b border-border/20 shadow-sm [contain:layout_style]"
+        className="sticky top-0 z-20 shrink-0 bg-background border-b border-border/20 [contain:layout_style]"
       >
         <div className="flex items-center px-3 py-1.5 gap-2">
           <div className="flex-1 min-w-0 overflow-hidden relative">

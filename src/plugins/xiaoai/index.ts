@@ -49,6 +49,8 @@ export interface RegisterCastStreamOptions {
   headers?: Record<string, string>;
   mimeType?: string;
   startRatio?: number;
+  /** 精确起点毫秒（M4A 重封装用）；不传则仅按 startRatio 估算 */
+  startTimeMs?: number;
 }
 
 export interface RegisterCastStreamResult {
@@ -110,6 +112,8 @@ export interface XiaoAiPluginInterface {
   registerCastStream(
     options: RegisterCastStreamOptions
   ): Promise<RegisterCastStreamResult>;
+  /** 投放期间是否拦截手机音量键（原生转成网页事件调音箱音量） */
+  setVolumeKeyCapture(options: { enabled: boolean }): Promise<void>;
 }
 
 export const XiaoAi = registerPlugin<XiaoAiPluginInterface>("XiaoAi");

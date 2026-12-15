@@ -147,6 +147,8 @@ describe("useAudioTrackLoader", () => {
       consecutiveFailures: 0,
       maxConsecutiveFailures: 1,
       urlRecoveryKey: 0,
+      seekTimestamp: 0,
+      seekTargetTime: -1,
     });
     useOfflineStore.setState({ records: {} });
     useUrlCacheStore.setState({ urlMap: {} });
@@ -196,6 +198,101 @@ describe("useAudioTrackLoader", () => {
         }),
     };
   };
+
+  it("投放切回本机时直接用已有直链起播，不再重新解析 URL", async () => {
+    useMusicStore.setState({
+      currentAudioTime: 42.5,
+      localResumeKey: 0,
+      localResumeUrl: null,
+    });
+    const { audio, cleanup } = await setup();
+    await flushAsync();
+
+    expect(resolveTrackUrl).toHaveBeenCalledTimes(1);
+    expect(audio.play).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      useMusicStore.getState().requestLocalPlayback(MOCK_URL_2);
+    });
+    await flushAsync();
+
+    expect(resolveTrackUrl).toHaveBeenCalledTimes(1);
+    expect(audio.src).toBe(MOCK_URL_2);
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    expect(useMusicStore.getState().localResumeUrl).toBeNull();
+    expect(useMusicStore.getState().isLoading).toBe(false);
+    cleanup();
+  });
+
+  it("同一直链切回本机时直接就绪，不等待超时且恢复完整时长", async () => {
+    useMusicStore.setState({
+      currentAudioTime: 42.5,
+      localResumeKey: 0,
+      localResumeUrl: null,
+      duration: 102,
+    });
+    const { audio, cleanup } = await setup((a) => {
+      Object.defineProperty(a, "readyState", {
+        configurable: true,
+        value: 4,
+      });
+      Object.defineProperty(a, "duration", {
+        configurable: true,
+        value: 226.8,
+      });
+    });
+    await flushAsync();
+
+    expect(resolveTrackUrl).toHaveBeenCalledTimes(1);
+    expect(audio.play).toHaveBeenCalledTimes(1);
+    expect(useMusicStore.getState().duration).toBeCloseTo(226.8, 1);
+
+    // 投放中音频元素仍停在同一条已加载直链上；切回本机不得重新取链或卡等 canplay
+    audio.currentTime = 12;
+    await act(async () => {
+      useMusicStore.setState({ currentAudioTime: 88, duration: 102 });
+      useMusicStore.getState().requestLocalPlayback(MOCK_URL, true);
+    });
+    await flushAsync();
+
+    expect(resolveTrackUrl).toHaveBeenCalledTimes(1);
+    expect(audio.currentTime).toBe(88);
+    expect(audio.play).toHaveBeenCalledTimes(2);
+    expect(useMusicStore.getState().duration).toBeCloseTo(226.8, 1);
+    cleanup();
+  });
+
+  it("投放中暂停后切回本机只对齐进度，不自动出声", async () => {
+    useMusicStore.setState({
+      currentAudioTime: 42.5,
+      localResumeKey: 0,
+      localResumeUrl: null,
+      duration: 200,
+    });
+    const { audio, cleanup } = await setup((a) => {
+      Object.defineProperty(a, "readyState", {
+        configurable: true,
+        value: 4,
+      });
+      Object.defineProperty(a, "duration", {
+        configurable: true,
+        value: 200,
+      });
+    });
+    await flushAsync();
+    expect(audio.play).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      useMusicStore.setState({ currentAudioTime: 88, isPlaying: false });
+      useMusicStore.getState().requestLocalPlayback(MOCK_URL, false);
+    });
+    await flushAsync();
+
+    expect(audio.currentTime).toBe(88);
+    expect(audio.play).toHaveBeenCalledTimes(1);
+    expect(resolveTrackUrl).toHaveBeenCalledTimes(1);
+    cleanup();
+  });
 
   it("首次加载不误判为恢复，不走 forceRefresh", async () => {
     const { cleanup } = await setup();
@@ -671,6 +768,82 @@ describe("useAudioTrackLoader", () => {
 
     expect(audio.play).toHaveBeenCalledTimes(1);
     expect(audio.currentTime).toBe(0); // 不得写回旧请求的 42 秒
+    cleanup();
+  });
+
+  it("切歌加载期间拖动进度条：音频就绪后落到拖动位置，不被写回 0", async () => {
+    useMusicStore.setState({
+      queue: [TRACK, TRACK_2],
+      currentIndex: 0,
+      currentAudioTime: 0,
+    });
+    vi.mocked(resolveTrackUrl)
+      .mockResolvedValueOnce({ url: MOCK_URL })
+      .mockResolvedValue({ url: MOCK_URL_2 });
+
+    const { audio, cleanup } = await setup((a) => {
+      a.load = vi.fn(); // 手动控制就绪时机，模拟切歌取链/缓冲窗口
+    });
+    await flushAsync(); // load#1 挂在 waitForAudioReady
+
+    await act(async () => {
+      useMusicStore.getState().setCurrentIndexAndPlay(1);
+    });
+    await flushAsync(); // load#2 等待就绪（resumeTime 捕获为 0）
+    expect(audio.src).toBe(MOCK_URL_2);
+
+    // 加载期间用户第一次拖进度条并松手落针
+    await act(async () => {
+      useMusicStore.getState().seek(65);
+    });
+
+    await act(async () => {
+      audio.dispatchEvent(new Event("canplay"));
+      await drainMicrotasks();
+      await new Promise((r) => setTimeout(r, 0));
+      await drainMicrotasks();
+    });
+
+    expect(audio.currentTime).toBe(65);
+    expect(audio.play).toHaveBeenCalledTimes(1);
+    expect(useMusicStore.getState().seekTargetTime).toBe(-1);
+    cleanup();
+  });
+
+  it("加载期间 seek 已被 useSeekHandler 消费，仍保留最新进度", async () => {
+    useMusicStore.setState({
+      queue: [TRACK, TRACK_2],
+      currentIndex: 0,
+      currentAudioTime: 0,
+    });
+    vi.mocked(resolveTrackUrl)
+      .mockResolvedValueOnce({ url: MOCK_URL })
+      .mockResolvedValue({ url: MOCK_URL_2 });
+
+    const { audio, cleanup } = await setup((a) => {
+      a.load = vi.fn();
+    });
+    await flushAsync();
+
+    await act(async () => {
+      useMusicStore.getState().setCurrentIndexAndPlay(1);
+    });
+    await flushAsync();
+
+    await act(async () => {
+      useMusicStore.getState().seek(65);
+      // useSeekHandler 已把目标写进 audio 并清空 seekTargetTime
+      useMusicStore.getState().clearSeekTargetTime();
+    });
+
+    await act(async () => {
+      audio.dispatchEvent(new Event("canplay"));
+      await drainMicrotasks();
+      await new Promise((r) => setTimeout(r, 0));
+      await drainMicrotasks();
+    });
+
+    expect(audio.currentTime).toBe(65);
     cleanup();
   });
 });

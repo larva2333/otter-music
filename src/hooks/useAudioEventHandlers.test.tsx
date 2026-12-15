@@ -5,6 +5,7 @@ import { useAudioEventHandlers } from "./useAudioEventHandlers";
 import { useMusicStore } from "@/store/music-store";
 import { useAppStore } from "@/store/app-store";
 import { useOfflineStore } from "@/store/offline-store";
+import { useXiaoAiStore } from "@/store/xiaoai-store";
 
 vi.mock("@/lib/storage-adapter", () => ({
   idbStorage: {
@@ -133,6 +134,40 @@ describe("useAudioEventHandlers pause confirm", () => {
     vi.advanceTimersByTime(250);
 
     expect(useMusicStore.getState().isPlaying).toBe(true);
+    cleanup();
+  });
+
+  it("ignores durationchange while casting and rejects invalid durations", () => {
+    useMusicStore.setState({ duration: 226 });
+    const { audio, cleanup } = setup();
+    const setDuration = (value: number) => {
+      Object.defineProperty(audio, "duration", {
+        configurable: true,
+        value,
+      });
+    };
+
+    setDuration(100);
+    audio.dispatchEvent(new Event("durationchange"));
+    expect(useMusicStore.getState().duration).toBe(100);
+
+    // 投放中清空 src 会报 0/NaN，音箱上报的是裁剪后剩余流时长，都不能改总时长
+    useMusicStore.setState({ duration: 226 });
+    useXiaoAiStore.setState({ castEnabled: true });
+    setDuration(102);
+    audio.dispatchEvent(new Event("durationchange"));
+    expect(useMusicStore.getState().duration).toBe(226);
+    setDuration(Number.NaN);
+    audio.dispatchEvent(new Event("durationchange"));
+    expect(useMusicStore.getState().duration).toBe(226);
+
+    // 切回本机后无效时长同样不能把总时长刷成 0，真实时长可以恢复
+    useXiaoAiStore.setState({ castEnabled: false });
+    audio.dispatchEvent(new Event("durationchange"));
+    expect(useMusicStore.getState().duration).toBe(226);
+    setDuration(226.8);
+    audio.dispatchEvent(new Event("durationchange"));
+    expect(useMusicStore.getState().duration).toBeCloseTo(226.8, 1);
     cleanup();
   });
 });

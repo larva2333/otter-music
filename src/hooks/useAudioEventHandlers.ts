@@ -63,7 +63,12 @@ export function useAudioEventHandlers(
       }, 1000),
 
       durationchange: () => {
-        const duration = audio.duration || 0;
+        // 投放期间清空本机 src 会触发 durationchange=0/NaN，
+        // 而且音箱上报的是裁剪后剩余流的时长，绝不能拿来改总时长；
+        // 切回本机时加载器会按音频真实 duration 恢复。
+        if (useXiaoAiStore.getState().castEnabled) return;
+        const duration = audio.duration;
+        if (!Number.isFinite(duration) || duration <= 0) return;
         getMusicState().setDuration(duration);
       },
 

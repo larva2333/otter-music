@@ -23,6 +23,7 @@ import {
 import { useDownloadStore } from "@/store/download-store";
 import { CachedImage } from "./CachedImage";
 import { useMusicCover } from "@/hooks/useMusicCover";
+import { isInsideOverlayLayer } from "@/hooks/gesture-axis";
 import { t2s, t2sArtists } from "@/lib/utils/t2s";
 
 // 预定义 Badge 样式，避免每次渲染都重新计算
@@ -192,6 +193,8 @@ export function MusicTrackItem({
   };
 
   const handleRowTouchStart = (e: React.TouchEvent) => {
+    // 行内菜单/评论抽屉 Portal 到 body，但沿 React 树冒泡到这里：不能把抽屉里的触摸当成行长按
+    if (isInsideOverlayLayer(e.target)) return;
     // 多选态下也允许长按：随时可以按住某行继续滑动多选，不必先退出再长按
     if (!onLongPress) return;
     const touch = e.touches[0];
@@ -219,7 +222,9 @@ export function MusicTrackItem({
     }
   };
 
-  const handleRowClick = () => {
+  const handleRowClick = (e?: React.MouseEvent) => {
+    // 抽屉/弹窗里的点击不应触发「点行播放」
+    if (isInsideOverlayLayer(e?.target ?? null)) return;
     // 长按已经进入多选，抬手补发的这次 click 只吞掉，别再播放
     if (longPressFiredRef.current) {
       longPressFiredRef.current = false;

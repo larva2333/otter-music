@@ -114,4 +114,50 @@ describe("MusicTrackItem cover refresh", () => {
 
     expect(container?.querySelector("img")?.getAttribute("src")).toBe(NEW_SRC);
   });
+
+  it("抽屉浮层里的触摸与点击不会触发行长按和点行播放", () => {
+    vi.useFakeTimers();
+    try {
+      const onLongPress = vi.fn();
+      const onPlay = vi.fn();
+      act(() => {
+        root!.render(
+          <MusicTrackItem
+            track={track("t1", "Song", OLD_SRC)}
+            index={0}
+            onPlay={onPlay}
+            onLongPress={onLongPress}
+            showCover
+          />
+        );
+      });
+
+      const row = container!.querySelector(
+        '[data-track-id="t1"]'
+      ) as HTMLElement;
+      const rowInner = row.querySelector(
+        '[class*="col-span-2"]'
+      ) as HTMLElement;
+      // 模拟行内菜单/评论抽屉 Portal 出来的内容（React 树里仍是行的后代）
+      const drawer = document.createElement("div");
+      drawer.setAttribute("data-slot", "drawer-content");
+      const inner = document.createElement("span");
+      inner.textContent = "评论";
+      drawer.appendChild(inner);
+      rowInner.appendChild(drawer);
+
+      act(() => {
+        inner.dispatchEvent(new Event("touchstart", { bubbles: true }));
+        vi.advanceTimersByTime(600);
+      });
+      expect(onLongPress).not.toHaveBeenCalled();
+
+      act(() => {
+        inner.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      });
+      expect(onPlay).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

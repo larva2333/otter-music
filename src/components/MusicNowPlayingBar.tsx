@@ -15,6 +15,8 @@ import { useShallow } from "zustand/react/shallow";
 import { useCoverColors } from "@/hooks/useCoverColors";
 import { cn } from "@/lib/utils";
 import { PlayerQueueDrawer } from "./PlayerQueueDrawer";
+import { useDirectCastLongPress } from "@/hooks/useDirectCastLongPress";
+import { findTouchById, isInsideOverlayLayer } from "@/hooks/gesture-axis";
 import { XiaoAiCastDrawer } from "./XiaoAiCastDrawer";
 import { useXiaoAiStore } from "@/store/xiaoai-store";
 import { IS_NATIVE } from "@/lib/api/config";
@@ -257,23 +259,63 @@ function LyricLineScroller({
   );
 }
 
+type StartTouch = {
+  clientX: number;
+  clientY: number;
+  identifier?: number;
+};
+
+/** 取真正落在元素上的那根手指（changedTouches），避免屏上已有别的手指时误用 touches[0] */
+function getStartTouch(e: {
+  changedTouches?: ArrayLike<StartTouch> | null;
+  touches?: ArrayLike<StartTouch> | null;
+}): StartTouch | null {
+  const changed = e.changedTouches;
+  const touch =
+    (changed && changed.length > 0 ? changed[0] : null) ||
+    (e.touches && e.touches.length > 0 ? e.touches[0] : null) ||
+    null;
+  return touch ?? null;
+}
+
+function touchIdOf(touch: StartTouch | null): number | null {
+  return touch && typeof touch.identifier === "number"
+    ? touch.identifier
+    : null;
+}
+
 /** 统一绑定触摸/鼠标全局拖拽监听，返回解绑函数 */
 function bindGlobalDragListeners(
   isTouch: boolean,
+  touchId: number | null,
   onMove: (clientX: number, clientY: number, e: Event) => void,
   onEnd: (e?: Event) => void
 ): () => void {
   if (isTouch) {
+    // 只跟踪起手那根手指：屏上还有其他手指（托着手机/误触边缘）时，
+    // 之前用 touches[0] 会拿到别的手指坐标，导致拖拽起点错位、整段手势无响应
+    const isTrackedTouch = (list: TouchList | undefined) =>
+      touchId === null || !list?.length || !!findTouchById(list, touchId);
     const onTouchMove = (e: TouchEvent) => {
-      if (e.touches[0]) onMove(e.touches[0].clientX, e.touches[0].clientY, e);
+      const touch =
+        touchId === null ? e.touches[0] : findTouchById(e.touches, touchId);
+      if (touch) onMove(touch.clientX, touch.clientY, e);
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!isTrackedTouch(e.changedTouches)) return;
+      onEnd(e);
+    };
+    const onTouchCancel = (e: TouchEvent) => {
+      if (!isTrackedTouch(e.changedTouches)) return;
+      onEnd(e);
     };
     window.addEventListener("touchmove", onTouchMove, { passive: false });
-    window.addEventListener("touchend", onEnd, { passive: false });
-    window.addEventListener("touchcancel", onEnd);
+    window.addEventListener("touchend", onTouchEnd, { passive: false });
+    window.addEventListener("touchcancel", onTouchCancel);
     return () => {
       window.removeEventListener("touchmove", onTouchMove);
-      window.removeEventListener("touchend", onEnd);
-      window.removeEventListener("touchcancel", onEnd);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", onTouchCancel);
     };
   }
   const onMouseMove = (e: MouseEvent) => onMove(e.clientX, e.clientY, e);
@@ -565,6 +607,9 @@ export function MusicNowPlayingBar({
   const [isDragging, setIsDragging] = useState(false);
   const [xiaoAiOpen, setXiaoAiOpen] = useState(false);
   const xiaoAiCastEnabled = useXiaoAiStore((s) => s.castEnabled);
+  const castLongPressHandlers = useDirectCastLongPress(() =>
+    setXiaoAiOpen(true)
+  );
   const [dragTime, setDragTime] = useState(0);
   const dragTimeRef = useRef(0);
   const didSwipeRef = useRef(false);
@@ -762,7 +807,8 @@ export function MusicNowPlayingBar({
       startX: number,
       startY: number,
       isTouch: boolean,
-      startTarget: EventTarget | null = null
+      startTarget: EventTarget | null = null,
+      touchId: number | null = null
     ) => {
       if (isTouch) {
         lastTouchTimeRef.current = Date.now();
@@ -781,6 +827,9 @@ export function MusicNowPlayingBar({
       let cleanup = () => {};
 
       const startTargetEl = startTarget instanceof Element ? startTarget : null;
+      const interactiveStart = !!startTargetEl?.closest(
+        "button, a, input, textarea, select, [data-queue-drawer-zone], [data-xiaoai-cast-drawer]"
+      );
       const allowLongPress =
         IS_NATIVE &&
         isTouch &&
@@ -832,6 +881,12 @@ export function MusicNowPlayingBar({
         if (!moved && Math.hypot(dx, dy) >= SWIPE_THRESHOLD_PX) {
           moved = true;
           cancelLongPress();
+        }
+        // 越过点击抖动阈值后立刻截住浏览器默认手势：否则斜向/向下滑动会被 WebView
+        // 判成页面滚动并派发 touchcancel，整段拖拽直接失效（表现就是「有时候拖拽不动」）。
+        // 按钮等交互元素上的手势不在这里截，避免抖动把按钮的 click 一并吞掉。
+        if (moved && !interactiveStart && e.cancelable) {
+          e.preventDefault();
         }
 
         if (!dragging) {
@@ -918,7 +973,7 @@ export function MusicNowPlayingBar({
         }
       };
 
-      cleanup = bindGlobalDragListeners(isTouch, onMove, onEnd);
+      cleanup = bindGlobalDragListeners(isTouch, touchId, onMove, onEnd);
     },
     [
       armSwipeClickSuppression,
@@ -936,7 +991,7 @@ export function MusicNowPlayingBar({
 
   // 按住进度条头部圆球直接进入拖拽：取消 8px 门槛、暂停自动收起，且绝不触发播放条单击隐藏
   const beginThumbDrag = useCallback(
-    (startX: number, isTouch: boolean) => {
+    (startX: number, isTouch: boolean, touchId: number | null = null) => {
       if (isTouch) {
         lastTouchTimeRef.current = Date.now();
       } else if (Date.now() - lastTouchTimeRef.current < 400) {
@@ -976,7 +1031,7 @@ export function MusicNowPlayingBar({
         armSwipeClickSuppression();
       };
 
-      cleanup = bindGlobalDragListeners(isTouch, onMove, onEnd);
+      cleanup = bindGlobalDragListeners(isTouch, touchId, onMove, onEnd);
     },
     [
       armSwipeClickSuppression,
@@ -1004,9 +1059,10 @@ export function MusicNowPlayingBar({
   // 那会截断事件到 document 的原生冒泡，让 VAUL Drawer 的拖拽/滚动手势失效。
   const isFromQueueDrawer = (target: EventTarget | null) =>
     target instanceof Element &&
-    !!target.closest(
+    (!!target.closest(
       "[data-player-queue-drawer], [data-queue-drawer-zone], [data-xiaoai-cast-drawer]"
-    );
+    ) ||
+      isInsideOverlayLayer(target));
 
   return (
     <div className="relative px-3 touch-none">
@@ -1060,12 +1116,14 @@ export function MusicNowPlayingBar({
         }}
         onTouchStart={(e) => {
           if (isFromQueueDrawer(e.target)) return;
-          if (e.touches[0]) {
+          const touch = getStartTouch(e);
+          if (touch) {
             beginSwipeTracking(
-              e.touches[0].clientX,
-              e.touches[0].clientY,
+              touch.clientX,
+              touch.clientY,
               true,
-              e.target
+              e.target,
+              touchIdOf(touch)
             );
           }
         }}
@@ -1309,23 +1367,33 @@ export function MusicNowPlayingBar({
               <button
                 type="button"
                 className={cn(
-                  "transition-all shrink-0 focus:outline-none p-1.5",
+                  "relative shrink-0 flex items-center justify-center rounded-full transition-all focus:outline-none",
                   xiaoAiCastEnabled
-                    ? "text-primary"
-                    : lightTint
-                      ? "text-foreground/60 hover:text-foreground"
-                      : tinted
-                        ? "text-white/70 hover:text-white"
-                        : "text-muted-foreground hover:text-foreground"
+                    ? "p-0"
+                    : cn(
+                        "p-1.5",
+                        lightTint
+                          ? "text-foreground/60 hover:text-foreground"
+                          : tinted
+                            ? "text-white/70 hover:text-white"
+                            : "text-muted-foreground hover:text-foreground"
+                      )
                 )}
                 aria-label="投放到小爱音箱"
-                onTouchStart={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setXiaoAiOpen(true);
-                }}
+                title={
+                  xiaoAiCastEnabled
+                    ? "正在投放到小爱音箱（长按停止投放）"
+                    : "投放到小爱音箱（长按直接投放）"
+                }
+                {...castLongPressHandlers}
               >
-                <Cast className="transition-all duration-300 h-4 w-4" />
+                {xiaoAiCastEnabled ? (
+                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-green-500 text-[#fff]">
+                    <Cast className="h-4 w-4" />
+                  </span>
+                ) : (
+                  <Cast className="transition-all duration-300 h-4 w-4" />
+                )}
               </button>
               <XiaoAiCastDrawer
                 open={xiaoAiOpen}
@@ -1378,8 +1446,9 @@ export function MusicNowPlayingBar({
           }}
           className="pointer-events-auto absolute inset-x-6 -bottom-[0.5px] translate-y-1/2 z-20 flex items-center select-none"
         >
-          {/* 仅向下覆盖底边外侧缝隙，不向上侵占播放条内部点击区 */}
-          <div className="pointer-events-auto absolute inset-x-0 top-0 h-2.5" />
+          {/* 仅向下覆盖底边外侧缝隙，不向上侵占播放条内部点击区；
+              高度覆盖整条 bottom-guard 防误触带，手指落在胶囊底缘下方也能直接拖进度 */}
+          <div className="pointer-events-auto absolute inset-x-0 top-0 h-[17px]" />
           <div
             ref={progressTrackRef}
             data-testid="now-playing-progress-track"
@@ -1443,9 +1512,11 @@ export function MusicNowPlayingBar({
                   beginThumbDrag(e.clientX, false);
                 }}
                 onTouchStart={(e) => {
-                  if (!showControls || !e.touches[0]) return;
+                  if (!showControls) return;
+                  const touch = getStartTouch(e);
+                  if (!touch) return;
                   e.stopPropagation();
-                  beginThumbDrag(e.touches[0].clientX, true);
+                  beginThumbDrag(touch.clientX, true, touchIdOf(touch));
                 }}
                 onClick={(e) => {
                   e.stopPropagation();

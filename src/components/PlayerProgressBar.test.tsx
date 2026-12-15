@@ -92,6 +92,76 @@ describe("PlayerProgressBar", () => {
     }
   });
 
+  it("触摸拖拽即时响应并在松手落针，被系统打断则取消且不落针", () => {
+    const seekSpy = vi.fn();
+    useMusicStore.setState({ seek: seekSpy as (time: number) => void });
+    const el = render();
+    const bar = el.querySelector<HTMLElement>(".group")!;
+    vi.spyOn(bar, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      width: 300,
+      top: 0,
+      right: 300,
+      bottom: 40,
+      height: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    type FakeTouch = { identifier: number; clientX: number; clientY: number };
+    const fire = (
+      target: EventTarget,
+      type: string,
+      touches: FakeTouch[],
+      changedTouches: FakeTouch[] = touches
+    ) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "touches", { value: touches });
+      Object.defineProperty(ev, "changedTouches", { value: changedTouches });
+      target.dispatchEvent(ev);
+      return ev;
+    };
+
+    act(() => {
+      fire(bar, "touchstart", [{ identifier: 7, clientX: 150, clientY: 20 }]);
+      // 全局监听同步绑定：首个 touchmove 立即生效并被 preventDefault
+      const move = fire(window, "touchmove", [
+        { identifier: 7, clientX: 210, clientY: 20 },
+      ]);
+      expect(move.defaultPrevented).toBe(true);
+    });
+    // 300s 曲目拖到 210s
+    expect(el.textContent).toContain("3:30");
+
+    act(() => {
+      fire(
+        window,
+        "touchend",
+        [],
+        [{ identifier: 7, clientX: 210, clientY: 20 }]
+      );
+    });
+    expect(seekSpy).toHaveBeenCalledTimes(1);
+    expect(seekSpy).toHaveBeenCalledWith(210);
+
+    // 第二次拖拽被系统打断（来电/边缘手势）：取消本次拖拽，不落针也不残留拖拽态
+    seekSpy.mockClear();
+    act(() => {
+      fire(bar, "touchstart", [{ identifier: 8, clientX: 60, clientY: 20 }]);
+      fire(window, "touchmove", [{ identifier: 8, clientX: 90, clientY: 20 }]);
+      fire(
+        window,
+        "touchcancel",
+        [],
+        [{ identifier: 8, clientX: 90, clientY: 20 }]
+      );
+    });
+    expect(seekSpy).not.toHaveBeenCalled();
+    // 进度回到真实时间 2:05，而不是停在拖拽位置
+    expect(el.textContent).toContain("2:05");
+  });
+
   it("切歌或进度归零时立即取消过渡动画，正常步进时保留过渡", () => {
     const el = render();
     const fill = () => el.querySelector<HTMLElement>(".player-progress-glow")!;

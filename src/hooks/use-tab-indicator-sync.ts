@@ -33,8 +33,17 @@ export function useTabIndicatorSync(options: {
   attrName: string;
   /** 切换后是否自动将该按钮居中滚入横向滚动栏 */
   autoScrollBar?: boolean;
+  /** 外部容器延迟挂载/显隐变化（如抽屉 open）时重测，默认不需要 */
+  measureKey?: string | number | boolean;
 }) {
-  const { barRef, activeIndex, ids, attrName, autoScrollBar = false } = options;
+  const {
+    barRef,
+    activeIndex,
+    ids,
+    attrName,
+    autoScrollBar = false,
+    measureKey,
+  } = options;
   const indicatorRef = useRef<HTMLDivElement>(null);
   const mirrorRef = useRef<HTMLDivElement>(null);
   const metricsRef = useRef<(TabIndicatorRect | null)[]>([]);
@@ -42,6 +51,18 @@ export function useTabIndicatorSync(options: {
   const hasMeasuredRef = useRef(false);
   const [readyRect, setReadyRect] = useState<TabIndicatorRect | null>(null);
   const [barWidth, setBarWidth] = useState<number>(0);
+
+  /** 只记当前选中项的位置：消费者在任意重渲染时用 inline style 回写也不会写回旧位置 */
+  const setActiveRect = useCallback((rect: TabIndicatorRect) => {
+    setReadyRect((prev) =>
+      prev &&
+      prev.left === rect.left &&
+      prev.top === rect.top &&
+      prev.width === rect.width
+        ? prev
+        : rect
+    );
+  }, []);
 
   const idsKey = ids.join("\0");
   const idsRef = useRef(ids);
@@ -107,12 +128,12 @@ export function useTabIndicatorSync(options: {
     if (!currentRect) return;
     const shouldAnimate = hasMeasuredRef.current;
     hasMeasuredRef.current = true;
-    setReadyRect((prev) => prev ?? currentRect);
+    setActiveRect(currentRect);
     if (Date.now() >= settlingUntilRef.current) {
       applyRect(currentRect, shouldAnimate);
       scrollButtonIntoView(currentRect, false);
     }
-  }, [attrName, barRef, applyRect, scrollButtonIntoView]);
+  }, [attrName, barRef, applyRect, scrollButtonIntoView, setActiveRect]);
 
   // 仅在 ids 内容真正变化或 bar 尺寸真实变化时重测；
   // 不把 activeIndex 和引用不稳定的 ids 数组放进依赖，避免任意切换根 Tab 时
@@ -138,7 +159,7 @@ export function useTabIndicatorSync(options: {
       window.removeEventListener("resize", measureAll);
       ro?.disconnect();
     };
-  }, [measureAll, barRef, idsKey]);
+  }, [measureAll, barRef, idsKey, measureKey]);
 
   // 仅 activeIndex 变化时优先走缓存 rects 移动滑块，免去全量 DOM 测量；缓存未就绪再补测一次
   useEffect(() => {
@@ -149,12 +170,15 @@ export function useTabIndicatorSync(options: {
       if (Date.now() >= settlingUntilRef.current) {
         applyRect(currentRect, shouldAnimate);
         scrollButtonIntoView(currentRect, false);
+        // 下一帧再同步 state（与 DOM 直写错开），避免在 effect 内同步 setState
+        const raf = requestAnimationFrame(() => setActiveRect(currentRect));
+        return () => cancelAnimationFrame(raf);
       }
       return;
     }
     const raf = requestAnimationFrame(measureAll);
     return () => cancelAnimationFrame(raf);
-  }, [activeIndex, applyRect, scrollButtonIntoView, measureAll]);
+  }, [activeIndex, applyRect, scrollButtonIntoView, measureAll, setActiveRect]);
 
   // 拖动过程中实时插值平移指示器与反向镜像文字层（直接写 DOM，0 React re-render）
   const handleTrackDrag = useCallback((index: number, ratio: number) => {
@@ -188,10 +212,11 @@ export function useTabIndicatorSync(options: {
       const targetRect = metricsRef.current[targetIndex];
       if (!targetRect) return;
       settlingUntilRef.current = animate ? Date.now() + INDICATOR_SETTLE_MS : 0;
+      setActiveRect(targetRect);
       applyRect(targetRect, animate);
       if (animate) scrollButtonIntoView(targetRect, true);
     },
-    [applyRect, scrollButtonIntoView]
+    [applyRect, scrollButtonIntoView, setActiveRect]
   );
 
   return {

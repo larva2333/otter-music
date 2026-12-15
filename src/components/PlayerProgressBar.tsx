@@ -4,6 +4,7 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 import { formatMediaTime } from "@/lib/utils/music";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
+import { findTouchById } from "@/hooks/gesture-axis";
 import { useMusicStore } from "@/store/music-store";
 import { useShallow } from "zustand/react/shallow";
 
@@ -34,6 +35,7 @@ export function PlayerProgressBar({
   const [isDragging, setIsDragging] = React.useState(false);
   const [dragTime, setDragTime] = React.useState(0);
   const dragTimeRef = React.useRef(0);
+  const dragCleanupRef = React.useRef<(() => void) | null>(null);
 
   const currentProgress = duration ? (currentTime / duration) * 100 : 0;
   const dragProgress = duration ? (dragTime / duration) * 100 : 0;
@@ -68,14 +70,6 @@ export function PlayerProgressBar({
     return Math.min(Math.max((clientX - left) / width, 0), 1);
   };
 
-  const handleStart = (clientX: number) => {
-    setIsDragging(true);
-    const p = getPercent(clientX);
-    const time = p * duration;
-    setDragTime(time);
-    dragTimeRef.current = time;
-  };
-
   const handleMove = React.useCallback(
     (clientX: number) => {
       const p = getPercent(clientX);
@@ -86,42 +80,85 @@ export function PlayerProgressBar({
     [duration]
   );
 
+  const unbindDrag = React.useCallback(() => {
+    dragCleanupRef.current?.();
+    dragCleanupRef.current = null;
+  }, []);
+
   const handleEnd = React.useCallback(() => {
+    unbindDrag();
     seek(dragTimeRef.current);
     setIsDragging(false);
-  }, [seek]);
+  }, [seek, unbindDrag]);
 
-  React.useEffect(() => {
-    if (isDragging) {
-      const onMouseMove = (e: MouseEvent) => handleMove(e.clientX);
-      const onMouseUp = () => handleEnd();
-      const onTouchMove = (e: TouchEvent) => {
-        if (e.cancelable) e.preventDefault();
-        handleMove(e.touches[0].clientX);
-      };
-      const onTouchEnd = () => handleEnd();
+  const cancelDrag = React.useCallback(() => {
+    unbindDrag();
+    setIsDragging(false);
+  }, [unbindDrag]);
 
-      window.addEventListener("mousemove", onMouseMove);
-      window.addEventListener("mouseup", onMouseUp);
-      window.addEventListener("touchmove", onTouchMove, { passive: false });
-      window.addEventListener("touchend", onTouchEnd);
+  const handleStart = (clientX: number, touchId: number | null = null) => {
+    const p = getPercent(clientX);
+    const time = p * duration;
+    setDragTime(time);
+    dragTimeRef.current = time;
+    setIsDragging(true);
 
-      return () => {
-        window.removeEventListener("mousemove", onMouseMove);
-        window.removeEventListener("mouseup", onMouseUp);
-        window.removeEventListener("touchmove", onTouchMove);
-        window.removeEventListener("touchend", onTouchEnd);
-      };
-    }
-  }, [isDragging, handleMove, handleEnd]);
+    // 立即同步绑定全局监听：等 useEffect 下一帧才绑会漏掉快速拖拽的首个 touchmove，
+    // 让 WebView 把手势判成滚动/派发 touchcancel，表现为「有时候拖拽不动」
+    unbindDrag();
+    const isTrackedTouch = (list: TouchList | undefined) =>
+      touchId === null || !list?.length || !!findTouchById(list, touchId);
+    const onMouseMove = (e: MouseEvent) => handleMove(e.clientX);
+    const onMouseUp = () => handleEnd();
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.cancelable) e.preventDefault();
+      const touch =
+        touchId === null ? e.touches[0] : findTouchById(e.touches, touchId);
+      if (touch) handleMove(touch.clientX);
+    };
+    const onTouchEnd = (e: TouchEvent) => {
+      if (!isTrackedTouch(e.changedTouches)) return;
+      handleEnd();
+    };
+    const onTouchCancel = (e: TouchEvent) => {
+      if (!isTrackedTouch(e.changedTouches)) return;
+      // 系统手势打断（来电/边缘返回）：放弃本次拖拽，不落针也不残留拖拽态
+      cancelDrag();
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    window.addEventListener("touchmove", onTouchMove, { passive: false });
+    window.addEventListener("touchend", onTouchEnd);
+    window.addEventListener("touchcancel", onTouchCancel);
+    dragCleanupRef.current = () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("touchcancel", onTouchCancel);
+    };
+  };
+
+  React.useEffect(() => unbindDrag, [unbindDrag]);
 
   return (
     <div className={cn("w-full", className)}>
       <div
         ref={barRef}
-        className="group relative w-full py-3 cursor-pointer select-none flex items-center z-10"
+        className="group relative w-full py-3 cursor-pointer select-none touch-none flex items-center z-10"
         onMouseDown={(e) => handleStart(e.clientX)}
-        onTouchStart={(e) => handleStart(e.touches[0].clientX)}
+        onTouchStart={(e) => {
+          const touch =
+            (e.changedTouches && e.changedTouches[0]) ||
+            (e.touches && e.touches[0]) ||
+            null;
+          if (!touch) return;
+          handleStart(
+            touch.clientX,
+            typeof touch.identifier === "number" ? touch.identifier : null
+          );
+        }}
       >
         <div className="relative w-full h-1.5 group-hover:h-2 transition-all rounded-full bg-white/20">
           {showLoading && displayProgress < 3 && (

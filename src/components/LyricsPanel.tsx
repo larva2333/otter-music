@@ -227,21 +227,29 @@ export function LyricsPanel({
   const castEnabled = useXiaoAiStore((s) => s.castEnabled);
   const [fastTime, setFastTime] = useState(currentTime);
   useEffect(() => {
-    if (!active || !visible || castEnabled) return;
-    const audio = document.querySelector("audio");
-    if (!audio) return;
+    if (!active || !visible) return;
+    const readTime = () => {
+      const ms = useMusicStore.getState();
+      // 投放中读 store 的同步进度；切回本机加载期间 store 里还留着投放对齐后的进度，
+      // 此时 audio.currentTime 还是 0，直接读会把滚动歌词拉回开头
+      if (useXiaoAiStore.getState().castEnabled || ms.isLoading) {
+        return ms.currentAudioTime;
+      }
+      const audio = document.querySelector("audio");
+      return audio ? audio.currentTime : ms.currentAudioTime;
+    };
 
     queueMicrotask(() => {
-      setFastTime(audio.currentTime);
+      setFastTime(readTime());
     });
 
     const timer = window.setInterval(() => {
-      setFastTime(audio.currentTime);
+      setFastTime(readTime());
     }, 100);
     return () => window.clearInterval(timer);
   }, [active, visible, castEnabled]);
 
-  const effectiveTime = active && !castEnabled ? fastTime : currentTime;
+  const effectiveTime = active ? fastTime : currentTime;
 
   const activeIndex =
     lyrics.length > 0

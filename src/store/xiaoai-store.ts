@@ -42,6 +42,10 @@ interface XiaoAiState {
   castEnabled: boolean;
   castingState: XiaoAiCastingState;
   speakerVolume: number | null;
+  /** UI 音量 0（静音）：音箱固件最低可听音量是 5，0 通过暂停音箱实现 */
+  speakerMuted: boolean;
+  /** 音箱是否正因「音量 0 静音」而暂停：加回音量/切回播放时用于恢复 */
+  speakerPausedByMute: boolean;
   lastError: string | null;
 }
 
@@ -56,6 +60,8 @@ interface XiaoAiActions {
   setCastEnabled: (enabled: boolean) => void;
   setCastingState: (state: XiaoAiCastingState) => void;
   setSpeakerVolume: (volume: number | null) => void;
+  setSpeakerMuted: (muted: boolean) => void;
+  setSpeakerPausedByMute: (paused: boolean) => void;
   setLastError: (error: string | null) => void;
 }
 
@@ -71,6 +77,8 @@ export const useXiaoAiStore = create<XiaoAiState & XiaoAiActions>()(
       castEnabled: false,
       castingState: "idle",
       speakerVolume: null,
+      speakerMuted: false,
+      speakerPausedByMute: false,
       lastError: null,
 
       setAuth: (auth) => set({ auth, lastError: null }),
@@ -82,6 +90,8 @@ export const useXiaoAiStore = create<XiaoAiState & XiaoAiActions>()(
           castEnabled: false,
           castingState: "idle",
           speakerVolume: null,
+          speakerMuted: false,
+          speakerPausedByMute: false,
           lastError: null,
         }),
       setDevices: (devices) =>
@@ -112,9 +122,15 @@ export const useXiaoAiStore = create<XiaoAiState & XiaoAiActions>()(
           castEnabled,
           castingState: castEnabled ? state.castingState : "idle",
           lastError: castEnabled ? state.lastError : null,
+          ...(castEnabled
+            ? {}
+            : { speakerMuted: false, speakerPausedByMute: false }),
         })),
       setCastingState: (castingState) => set({ castingState }),
       setSpeakerVolume: (speakerVolume) => set({ speakerVolume }),
+      setSpeakerMuted: (speakerMuted) => set({ speakerMuted }),
+      setSpeakerPausedByMute: (speakerPausedByMute) =>
+        set({ speakerPausedByMute }),
       setLastError: (lastError) => set({ lastError }),
     }),
     {

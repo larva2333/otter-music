@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { useMusicStore } from "@/store/music-store";
 import { useXiaoAiStore } from "@/store/xiaoai-store";
 import { logger } from "@/lib/logger";
@@ -11,9 +11,12 @@ export function useAudioPlaybackControl(
   const isPlaying = useMusicStore((s) => s.isPlaying);
   const setIsPlaying = useMusicStore((s) => s.setIsPlaying);
   const castEnabled = useXiaoAiStore((s) => s.castEnabled);
+  const prevCastEnabledRef = useRef(castEnabled);
 
   useEffect(() => {
     const audio = audioRef.current;
+    const wasCasting = prevCastEnabledRef.current;
+    prevCastEnabledRef.current = castEnabled;
     if (!audio) return;
 
     if (!isPlaying || castEnabled) {
@@ -24,6 +27,9 @@ export function useAudioPlaybackControl(
       return;
     }
 
+    // 刚停止投放：不要用音频元素里残留的投放前旧位置直接起播，
+    // 交给加载器的本地直链接管流程按最新进度对齐后再播
+    if (wasCasting) return;
     if (isSwitchingTrackRef.current) return;
     if (!audio.src) return;
     // 无论当前 audio.paused 与否都要先同步还原音量并作废进行中的淡出/排空：

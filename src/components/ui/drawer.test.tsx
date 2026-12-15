@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { Drawer, DrawerContent, DrawerTitle } from "./drawer";
 import { useExitLayerStore } from "@/hooks/useExitLayer";
+import { isInsideOverlayLayer } from "@/hooks/gesture-axis";
 
 describe("Drawer", () => {
   let root: Root | undefined;
@@ -75,6 +76,59 @@ describe("Drawer", () => {
     ) as HTMLElement | null;
     if (content) {
       expect(content.style.pointerEvents).toBe("none");
+    }
+  });
+
+  it("抽屉内/遮罩上的触摸不截断原生冒泡到 document，点击遮罩关闭抽屉", async () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const onOpenChange = vi.fn();
+    const docTouchStart = vi.fn();
+    document.addEventListener("touchstart", docTouchStart);
+
+    try {
+      act(() => {
+        root!.render(
+          <Drawer open onOpenChange={onOpenChange}>
+            <DrawerContent>
+              <DrawerTitle>评论</DrawerTitle>
+              <div data-testid="comment-row">评论内容</div>
+            </DrawerContent>
+          </Drawer>
+        );
+      });
+
+      const content = document.body.querySelector(
+        '[data-slot="drawer-content"]'
+      ) as HTMLElement;
+      const inner = document.body.querySelector(
+        '[data-testid="comment-row"]'
+      ) as HTMLElement;
+      const overlay = document.body.querySelector(
+        '[data-slot="drawer-overlay"]'
+      ) as HTMLElement;
+      expect(content && inner && overlay).toBeTruthy();
+
+      // 必须冒泡到 document：react-remove-scroll 依赖 document 的 touchstart 记录起点，
+      // 被截断后它会把抽屉内列表的 touchmove 全部 preventDefault（评论无法滚动）
+      act(() => {
+        inner.dispatchEvent(new Event("touchstart", { bubbles: true }));
+      });
+      expect(docTouchStart).toHaveBeenCalledTimes(1);
+
+      // 外层手势/长按改为按来源判定，浮层内的目标都要能被识别出来
+      expect(isInsideOverlayLayer(inner)).toBe(true);
+      expect(isInsideOverlayLayer(content)).toBe(true);
+      expect(isInsideOverlayLayer(overlay)).toBe(true);
+      expect(isInsideOverlayLayer(document.body)).toBe(false);
+
+      act(() => {
+        overlay.click();
+      });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    } finally {
+      document.removeEventListener("touchstart", docTouchStart);
     }
   });
 });

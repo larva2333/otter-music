@@ -794,6 +794,41 @@ describe("MusicNowPlayingBar", () => {
     drawerPane.remove();
   });
 
+  it("抽屉遮罩上的触摸不会误触发播放条手势", () => {
+    const onOpenFullScreen = vi.fn();
+    renderBar(onOpenFullScreen);
+
+    // 遮罩同样 Portal 到 body，React 树里仍是 bar 的后代
+    const overlay = document.createElement("div");
+    overlay.setAttribute("data-slot", "drawer-overlay");
+    const overlayInner = document.createElement("div");
+    overlay.appendChild(overlayInner);
+    const barEl = document.querySelector<HTMLElement>(
+      "[data-now-playing-bar]"
+    )!;
+    barEl.appendChild(overlay);
+
+    act(() => {
+      overlayInner.dispatchEvent(
+        new TouchEvent("touchstart", {
+          bubbles: true,
+          touches: [{ clientX: 150, clientY: 600 } as Touch],
+        })
+      );
+      window.dispatchEvent(
+        new TouchEvent("touchmove", {
+          bubbles: true,
+          cancelable: true,
+          touches: [{ clientX: 152, clientY: 560 } as Touch],
+        })
+      );
+      window.dispatchEvent(new TouchEvent("touchend", { bubbles: true }));
+    });
+
+    expect(onOpenFullScreen).not.toHaveBeenCalled();
+    overlay.remove();
+  });
+
   it("播放时显示歌词（支持逐字歌词）并隐藏歌名歌手与音源时长，超长歌词单遍跟唱滚动，暂停后恢复", async () => {
     musicApiMocks.getLyric.mockResolvedValue({
       lyric:
@@ -1029,6 +1064,136 @@ describe("MusicNowPlayingBar", () => {
     });
 
     expect(controls.className).toContain("pointer-events-none");
+  });
+
+  it("屏上另有手指时仍按落在播放条上的手指拖拽进度，别的手指抬起不会打断", () => {
+    useMusicStore.setState({ isPlaying: true });
+    renderBar();
+
+    const barEl = document.querySelector<HTMLElement>(
+      "[data-now-playing-bar]"
+    )!;
+    const infoText = Array.from(barEl.querySelectorAll("span")).find((el) =>
+      el.textContent?.includes("晴天")
+    )!;
+    vi.spyOn(barEl, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      width: 200,
+      top: 0,
+      right: 200,
+      bottom: 48,
+      height: 48,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    type FakeTouch = { identifier: number; clientX: number; clientY: number };
+    const fire = (
+      target: EventTarget,
+      type: string,
+      touches: FakeTouch[],
+      changedTouches: FakeTouch[] = touches
+    ) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "touches", { value: touches });
+      Object.defineProperty(ev, "changedTouches", { value: changedTouches });
+      target.dispatchEvent(ev);
+      return ev;
+    };
+
+    const palm: FakeTouch = { identifier: 1, clientX: 20, clientY: 20 };
+    const finger: FakeTouch = { identifier: 2, clientX: 100, clientY: 20 };
+
+    act(() => {
+      // 另一根手指先落在屏上，真正起手的是 identifier=2
+      fire(infoText, "touchstart", [palm, finger], [finger]);
+      // 别的手指移动不能带偏进度
+      fire(window, "touchmove", [{ ...palm, clientX: 180 }, finger]);
+    });
+    expect(seekSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      // 起手手指从 100 拖到 200：宽度 200、时长 100 → +50s，10s + 50s = 60s
+      fire(window, "touchmove", [palm, { ...finger, clientX: 200 }]);
+    });
+    expect(
+      document.querySelector('[data-testid="now-playing-time"]')?.textContent
+    ).toBe("1:00/1:40");
+
+    act(() => {
+      // 别的手指抬起：拖拽继续，不提前落针
+      fire(window, "touchend", [finger], [palm]);
+    });
+    expect(seekSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      fire(window, "touchend", [], [finger]);
+    });
+    expect(seekSpy).toHaveBeenCalledTimes(1);
+    expect(seekSpy).toHaveBeenCalledWith(60);
+  });
+
+  it("斜向拖动时提前拦截浏览器手势，越过阈值后仍能进入拖拽进度", () => {
+    useMusicStore.setState({ isPlaying: true });
+    renderBar();
+
+    const barEl = document.querySelector<HTMLElement>(
+      "[data-now-playing-bar]"
+    )!;
+    const infoText = Array.from(barEl.querySelectorAll("span")).find((el) =>
+      el.textContent?.includes("晴天")
+    )!;
+    vi.spyOn(barEl, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      width: 200,
+      top: 0,
+      right: 200,
+      bottom: 48,
+      height: 48,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    type FakeTouch = { identifier: number; clientX: number; clientY: number };
+    const fire = (
+      target: EventTarget,
+      type: string,
+      touches: FakeTouch[],
+      changedTouches: FakeTouch[] = touches
+    ) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "touches", { value: touches });
+      Object.defineProperty(ev, "changedTouches", { value: changedTouches });
+      target.dispatchEvent(ev);
+      return ev;
+    };
+
+    let diagonalMove: Event | undefined;
+    act(() => {
+      fire(infoText, "touchstart", [
+        { identifier: 5, clientX: 100, clientY: 20 },
+      ]);
+      // 斜向移动（横向 10px、纵向 40px）：此前不会 preventDefault，容易被 WebView 当滚动取消
+      diagonalMove = fire(window, "touchmove", [
+        { identifier: 5, clientX: 110, clientY: 60 },
+      ]);
+    });
+    expect(diagonalMove?.defaultPrevented).toBe(true);
+    expect(seekSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      // 继续横向拖到 160px：+60px → +30s → 40s
+      fire(window, "touchmove", [{ identifier: 5, clientX: 160, clientY: 60 }]);
+      fire(
+        window,
+        "touchend",
+        [],
+        [{ identifier: 5, clientX: 160, clientY: 60 }]
+      );
+    });
+    expect(seekSpy).toHaveBeenCalledWith(40);
   });
 
   it("触摸展开控制按钮后 450ms 内立即点击暂停按钮，不被父级吞掉且立刻触发暂停", () => {

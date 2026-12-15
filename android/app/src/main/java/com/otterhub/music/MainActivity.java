@@ -8,6 +8,7 @@ import android.content.res.Configuration;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.KeyEvent;
 import android.view.View;
 import androidx.core.content.ContextCompat;
 import androidx.core.view.WindowCompat;
@@ -20,6 +21,39 @@ public class MainActivity extends BridgeActivity {
     /** 主题偏好由网页层写入，原生在冷启动时读取，用来决定启动底色 */
     public static final String THEME_PREFS = "otter_theme";
     public static final String THEME_KEY = "theme";
+    private boolean isForeground = false;
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        isForeground = true;
+    }
+
+    @Override
+    public void onPause() {
+        isForeground = false;
+        super.onPause();
+    }
+
+    /**
+     * 投放期间接管音量键：把方向发给网页层调小爱音箱音量，
+     * 不让系统改手机媒体音量、也不弹系统音量条。
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        int keyCode = event.getKeyCode();
+        if (isForeground
+                && XiaoAiPlugin.isVolumeKeyCaptureEnabled()
+                && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && getBridge() != null && getBridge().getWebView() != null) {
+                int direction = keyCode == KeyEvent.KEYCODE_VOLUME_UP ? 1 : -1;
+                String js = "window.dispatchEvent(new CustomEvent('otter:cast-volume-key',{detail:{direction:" + direction + "}}));";
+                getBridge().getWebView().evaluateJavascript(js, null);
+            }
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
 
     @Override
     public void onCreate(Bundle savedInstanceState) {

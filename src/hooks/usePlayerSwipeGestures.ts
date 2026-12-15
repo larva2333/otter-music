@@ -1,3 +1,4 @@
+import { isInsideOverlayLayer } from "@/hooks/gesture-axis";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ARM_FOLLOW_TRANSITION,
@@ -354,6 +355,12 @@ export function usePlayerSwipeGestures({
     (e: React.TouchEvent) => {
       // 手势关闭时仍要记录起点，歌词页要靠它识别轻点（切回封面）
       if (!enabled && !onTap) return;
+
+      // 抽屉/弹窗 Portal 到 body，但沿 React 树冒泡到这里；这类触摸不参与播放页手势
+      if (isInsideOverlayLayer(e.target)) {
+        gestureRef.current = null;
+        return;
+      }
 
       // 若已有主手指在跟踪且屏上有多个触点，忽略第二指触碰，避免拖拽途中被打断或悬停在半空
       const existing = gestureRef.current;

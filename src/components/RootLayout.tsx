@@ -8,6 +8,7 @@ import { MusicLayout } from "@/components/MusicLayout";
 import { MusicNowPlayingBar } from "@/components/MusicNowPlayingBar";
 import { MusicTabBar } from "@/components/MusicTabBar";
 import { GlobalMusicPlayer } from "@/components/GlobalMusicPlayer";
+import { CastVolumeHud } from "@/components/CastVolumeHud";
 import { ConfirmDialogHost } from "@/components/ui/confirm-dialog";
 import { useMusicStore } from "@/store/music-store";
 import { useAppStore } from "@/store/app-store";
@@ -1234,6 +1235,8 @@ export function RootLayout() {
       </MusicLayout>
 
       <GlobalMusicPlayer />
+
+      <CastVolumeHud />
 
       <ConfirmDialogHost />
 

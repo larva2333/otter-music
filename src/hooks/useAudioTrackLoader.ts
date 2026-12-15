@@ -2,7 +2,8 @@ import { useEffect, useRef } from "react";
 import { getProxyUrl, isProxyUrl } from "@/lib/api";
 import { useMusicStore } from "@/store/music-store";
 import { useXiaoAiStore } from "@/store/xiaoai-store";
-import { XiaoAi, isXiaoAiSupported } from "@/plugins/xiaoai";
+import { isXiaoAiSupported } from "@/plugins/xiaoai";
+import { probeStreamUrl } from "@/lib/xiaoai/stream-probe";
 import { useSourceQualityStore } from "@/store/source-quality-store";
 import { useDownloadStore } from "@/store/download-store";
 import { useOfflineStore } from "@/store/offline-store";
@@ -150,6 +151,7 @@ export function useAudioTrackLoader(
   const quality = useMusicStore((s) => s.quality);
   const hasUserGesture = useMusicStore((s) => s.hasUserGesture);
   const urlRecoveryKey = useMusicStore((s) => s.urlRecoveryKey);
+  const localResumeKey = useMusicStore((s) => s.localResumeKey);
 
   const requestIdRef = useRef(0);
   const remoteUrlRef = useRef<string | null>(null);
@@ -185,6 +187,10 @@ export function useAudioTrackLoader(
     const getState = useMusicStore.getState;
     const requestId = ++requestIdRef.current;
     const trackKey = buildUrlCacheKey(source, trackId, urlId, quality);
+    // 投放切回本机：直接用投放时已解析好的直链接管，免去重新取链等待
+    const localTakeoverUrl = getState().localResumeUrl;
+    const localTakeoverAutoplay = getState().localResumeAutoplay;
+    if (localTakeoverUrl) getState().clearLocalResumeUrl();
 
     const loadAudio = async () => {
       const audio = audioRef.current!;
@@ -196,6 +202,7 @@ export function useAudioTrackLoader(
       // prev.recoveryKey 为 undefined说明是本 effect 首次运行，非错误恢复
       const isRecovery =
         prev.recoveryKey !== undefined && prev.recoveryKey !== urlRecoveryKey;
+      const isLocalTakeover = localTakeoverUrl !== null;
       const isSameTrack = prev.id === trackId && prev.source === source;
       const qualityChanged = isSameTrack && prev.quality !== quality;
       // 单一品质音源没有多档码率流可换（本地文件、B站、播客、Hi歌曲、Jamendo），
@@ -209,7 +216,8 @@ export function useAudioTrackLoader(
         isSameTrack &&
         (!qualityChanged || skipQualityReload) &&
         !isSwitchingTrackRef.current &&
-        !isRecovery
+        !isRecovery &&
+        !isLocalTakeover
       )
         return;
 
@@ -223,16 +231,26 @@ export function useAudioTrackLoader(
         fallbackStageRef.current = { trackKey, stage: "none" };
       }
 
+      // 切到另一首：先清掉上一首的 URL，避免投放逻辑拿旧 URL 配新曲目推给音箱
+      if (!isSameTrack) {
+        getState().setCurrentAudioUrl(null);
+      }
+
       isSwitchingTrackRef.current = true;
       hasRecordedRef.current = false;
-      // 换歌 / 换音质 / 错误恢复时先清掉上一首的来源标记，
-      // 否则解析失败时播放界面会残留上一首的「音源」
-      getState().setCurrentAudioOrigin(null);
+      if (!isLocalTakeover) {
+        // 换歌 / 换音质 / 错误恢复时先清掉上一首的来源标记，
+        // 否则解析失败时播放界面会残留上一首的「音源」
+        getState().setCurrentAudioOrigin(null);
+      }
       getState().setIsLoading(true);
 
       const resumeTime = qualityChanged
         ? audio.currentTime
         : getState().currentAudioTime;
+      // 加载开始时的 seek 时间戳：切歌取链/缓冲期间用户可能拖过进度条，
+      // 就绪后要以此判断是否改用最新 seek 目标，而不是把进度写回加载前的旧值
+      const seekTimestampAtStart = getState().seekTimestamp;
       // 切歌开始就并行启动快速淡出 + 静音排空，不阻塞紧随其后的取链请求；
       // 真正改写 audio.src 前再 await 落定，确保既平滑收音又不拖慢取链
       const fadeOutPromise = !qualityChanged
@@ -240,7 +258,7 @@ export function useAudioTrackLoader(
         : Promise.resolve();
 
       /** 核心播放器加载逻辑 */
-      const play = async (audioUrl: string) => {
+      const play = async (audioUrl: string, autoplay = true) => {
         if (isStale()) return;
         const xiaoai = useXiaoAiStore.getState();
         if (xiaoai.castEnabled && xiaoai.selectedDeviceId) {
@@ -248,7 +266,7 @@ export function useAudioTrackLoader(
             isXiaoAiSupported() &&
             (audioUrl.startsWith("http://") || audioUrl.startsWith("https://"))
           ) {
-            const probe = await XiaoAi.probeStreamUrl({ url: audioUrl });
+            const probe = await probeStreamUrl(audioUrl);
             if (isStale()) return;
             if (!probe.ok) {
               const err = new Error(
@@ -268,6 +286,9 @@ export function useAudioTrackLoader(
           if (audio.src) {
             audio.src = "";
           }
+          // 投放中切到另一首：本机元素被清空后不会再有 durationchange，
+          // 先清掉上一首时长，避免总时长残留到新曲（随后由探测/音箱状态回填）
+          if (!isSameTrack) getState().setDuration(0);
           getState().setIsPlaying(true);
           return;
         }
@@ -283,16 +304,53 @@ export function useAudioTrackLoader(
           audio.src = audioUrl;
           audio.load();
         }
-        await waitForAudioReady(audio);
+        // 投放切回本机时音频元素往往还停在原来的直链上（只是被暂停），
+        // readyState 已就绪却不会再派发 canplay/loadedmetadata：
+        // 不补这个快路径就会一直等到 8s 超时再回退重新取链（表现为切回本机卡很久）
+        if (audio.readyState < 1) {
+          await waitForAudioReady(audio);
+        }
         // 等待就绪期间可能已被下一次切歌接管：旧请求不得写回进度或调 play
         if (isStale()) return;
-        audio.currentTime = resumeTime;
+        // 加载期间又切回了投放：不要再在本机起播，避免本机/音箱双端同时出声
+        const xiaoaiNow = useXiaoAiStore.getState();
+        if (xiaoaiNow.castEnabled && xiaoaiNow.selectedDeviceId) {
+          audio.src = "";
+          return;
+        }
+        // 投放期间不再用音箱上报的剩余流时长覆盖总时长；
+        // 切回本机时按本机音频的真实完整时长恢复（含同 URL 不重载、不触发 durationchange 的情况）
+        const realDuration = audio.duration;
+        if (
+          Number.isFinite(realDuration) &&
+          realDuration > 0 &&
+          Math.abs(getState().duration - realDuration) > 0.5
+        ) {
+          getState().setDuration(realDuration);
+        }
+        // 加载期间（切歌取链 / 缓冲等待）用户拖过进度条：松手落针已经写进 store，
+        // 但 resumeTime 是加载开始前捕获的旧进度（切歌后恒为 0）。
+        // 若仍按 resumeTime 落针，就会把刚拖到的位置覆盖回 0，表现为「切歌后第一次拖动拖不动」。
+        // useSeekHandler 可能已消费并清空 seekTargetTime，此时以 store 的 currentAudioTime 为准。
+        const liveState = getState();
+        const soughtDuringLoad =
+          liveState.seekTimestamp !== seekTimestampAtStart;
+        const targetTime = soughtDuringLoad
+          ? liveState.seekTargetTime >= 0
+            ? liveState.seekTargetTime
+            : liveState.currentAudioTime
+          : resumeTime;
+        if (soughtDuringLoad && liveState.seekTargetTime >= 0) {
+          liveState.clearSeekTargetTime();
+        }
+        audio.currentTime = targetTime;
         // 音量必须在起播前**同步**写回：切歌那一刻主线程会被封面重建 / 歌词重算
         // 阻塞 300~600ms，任何延后恢复（setTimeout / rAF）都会让音乐开头静音半秒
         // （真机实测 560ms）。起播时音频从第一个采样开始，不存在阶跃，不会出爆音。
         // 走 restoreVolume 而不是裸写 volume：顺带作废可能还挂着的淡出阶梯，
         // 否则它下一次 tick 会按自己的进度把音量再压下去。
         restoreVolume(audio, getState().volume);
+        if (!autoplay) return;
         await audio.play();
       };
 
@@ -326,6 +384,29 @@ export function useAudioTrackLoader(
       };
 
       try {
+        if (localTakeoverUrl) {
+          try {
+            logger.info("useAudioTrackLoader", "Local takeover from cast", {
+              trackId,
+              source,
+            });
+            await play(localTakeoverUrl, localTakeoverAutoplay);
+            return;
+          } catch (takeoverErr) {
+            if (
+              takeoverErr instanceof DOMException &&
+              takeoverErr.name === "NotAllowedError"
+            )
+              throw takeoverErr;
+            logger.warn(
+              "useAudioTrackLoader",
+              "Direct local takeover failed, resolving again",
+              { trackId, source, takeoverErr }
+            );
+            remoteUrlRef.current = null;
+            useUrlCacheStore.getState().delete(trackKey);
+          }
+        }
         const { url: primaryUrl, dlKey } = await resolveOptimalUrl();
         if (isStale()) return;
 
@@ -657,5 +738,6 @@ export function useAudioTrackLoader(
     quality,
     hasUserGesture,
     urlRecoveryKey,
+    localResumeKey,
   ]);
 }

@@ -115,11 +115,16 @@ function DrawerOverlay({
         className
       )}
       style={isClosed ? { ...style, pointerEvents: "none" } : style}
+      {...props}
+      // 点击遮罩直接关闭：Portal 沿 React 树冒泡到外层，不拦 click 会顺带触发外层点击。
+      // 注意不能用 stopPropagation 拦 touchstart/pointerdown —— 那会截断原生冒泡到
+      // document，让 react-remove-scroll 收不到 touchstart 起点，抽屉内列表就无法滚动。
+      // 外层手势/长按改由 isInsideOverlayLayer(target) 按来源跳过。
       onClick={(e) => {
         onClick?.(e);
+        e.stopPropagation();
         closeCtx?.close();
       }}
-      {...props}
     />
   );
 }

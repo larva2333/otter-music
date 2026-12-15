@@ -1,5 +1,9 @@
 package com.otterhub.music;
 
+import android.media.MediaCodec;
+import android.media.MediaExtractor;
+import android.media.MediaFormat;
+import android.media.MediaMuxer;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.database.Cursor;
@@ -8,8 +12,10 @@ import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.util.Log;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.PushbackInputStream;
@@ -18,9 +24,15 @@ import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.URL;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -36,6 +48,34 @@ public class CastProxyServer extends NanoHTTPD {
     private static final String TAG = "XiaoAiCastProxy";
     private static final int DEFAULT_PORT = 8766;
     private static final int MAX_ENTRIES = 24;
+    /** 远端 MP3 布局（总字节数 / ID3 标签结束位置）缓存有效期 */
+    private static final long MP3_LAYOUT_TTL_MS = 10 * 60_000L;
+    private static final int MP3_LAYOUT_CACHE_MAX = 32;
+
+    private static final class Mp3Layout {
+        final long total;
+        final long audioStart;
+        final long at;
+
+        Mp3Layout(long total, long audioStart, long at) {
+            this.total = total;
+            this.audioStart = audioStart;
+            this.at = at;
+        }
+    }
+
+    /**
+     * 同一 URL 的布局只探一次：音箱起播/seek 时会连发多个 Range 请求，
+     * 每次请求都去上游重新探一遍总长度与 ID3 头会让起播和拖动都慢上一截
+     */
+    private static final Map<String, Mp3Layout> mp3LayoutCache = Collections.synchronizedMap(
+            new LinkedHashMap<String, Mp3Layout>(MP3_LAYOUT_CACHE_MAX + 1, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Mp3Layout> eldest) {
+                    return size() > MP3_LAYOUT_CACHE_MAX;
+                }
+            }
+    );
     private static final String DEFAULT_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
@@ -44,12 +84,19 @@ public class CastProxyServer extends NanoHTTPD {
         public final Map<String, String> headers;
         public final String mimeType;
         public final double startRatio;
+        /** 精确起点（毫秒，按曲目时间轴）；M4A 重新封装的跳转时间以它为准 */
+        public final double startTimeMs;
+        /** 按 startTimeMs 裁剪并重封装后的本地 M4A 缓存（懒生成） */
+        public volatile File remuxedFile;
+        public volatile boolean remuxAttempted;
+        public final Object remuxLock = new Object();
 
-        public StreamTarget(String url, Map<String, String> headers, String mimeType, double startRatio) {
+        public StreamTarget(String url, Map<String, String> headers, String mimeType, double startRatio, double startTimeMs) {
             this.url = url;
             this.headers = headers;
             this.mimeType = mimeType;
             this.startRatio = Math.max(0.0, Math.min(0.98, startRatio));
+            this.startTimeMs = startTimeMs;
         }
     }
 
@@ -58,7 +105,15 @@ public class CastProxyServer extends NanoHTTPD {
             new LinkedHashMap<String, StreamTarget>(MAX_ENTRIES + 1, 0.75f, true) {
                 @Override
                 protected boolean removeEldestEntry(Map.Entry<String, StreamTarget> eldest) {
-                    return size() > MAX_ENTRIES;
+                    if (size() > MAX_ENTRIES) {
+                        File f = eldest.getValue().remuxedFile;
+                        if (f != null && f.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            f.delete();
+                        }
+                        return true;
+                    }
+                    return false;
                 }
             }
     );
@@ -77,8 +132,22 @@ public class CastProxyServer extends NanoHTTPD {
     }
 
     public String registerTarget(String url, Map<String, String> headers, String mimeType, double startRatio) {
+        return registerTarget(url, headers, mimeType, startRatio, -1);
+    }
+
+    public String registerTarget(String url, Map<String, String> headers, String mimeType, double startRatio, double startTimeMs) {
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-        targets.put(id, new StreamTarget(url, headers, mimeType, startRatio));
+        StreamTarget target = new StreamTarget(url, headers, mimeType, startRatio, startTimeMs);
+        targets.put(id, target);
+        if (startRatio > 0.005
+                && (url.startsWith("http://") || url.startsWith("https://"))
+                && ".mp3".equals(guessExtension(url, mimeType))) {
+            // 注册后立刻后台预热远端布局：等音箱真正来拉流（几百毫秒后）时直接命中缓存，
+            // 把探测耗时藏在小爱云端下发播放指令的往返里
+            Thread warmup = new Thread(() -> resolveRemoteMp3Layout(target), "CastProxyLayoutWarmup");
+            warmup.setDaemon(true);
+            warmup.start();
+        }
         return id;
     }
 
@@ -111,6 +180,18 @@ public class CastProxyServer extends NanoHTTPD {
                 + " range=" + session.getHeaders().get("range"));
 
         try {
+            String ext = guessExtension(target.url, target.mimeType);
+            if (target.startRatio > 0.005 && ".m4a".equals(ext)) {
+                // M4A 无法像 MP3 那样按字节切开（会丢 moov/文件头直接不可播）：
+                // 用系统 MediaExtractor 从目标时间点重新封装一份短 M4A 再按 Range 下发
+                File trimmed = getRemuxedTarget(target);
+                if (trimmed != null && trimmed.exists() && trimmed.length() > 0) {
+                    Log.i(TAG, "Serve remuxed m4a: ratio=" + target.startRatio
+                            + " startMs=" + target.startTimeMs + " len=" + trimmed.length());
+                    return serveFileRange(trimmed, "audio/mp4", session);
+                }
+                Log.w(TAG, "M4A remux unavailable, falling back to original stream");
+            }
             if (isLocalTarget(target.url)) {
                 return serveLocalAudio(target, session);
             }
@@ -429,6 +510,24 @@ public class CastProxyServer extends NanoHTTPD {
      * @return long[]{ totalLength, audioStart }
      */
     private long[] resolveRemoteMp3Layout(StreamTarget target) {
+        // 同一个 StreamTarget 上预热线程与首个拉流请求可能并发：串行化后后者直接命中缓存，
+        // 不会对上游重复探测
+        synchronized (target) {
+            Mp3Layout cached = mp3LayoutCache.get(target.url);
+            if (cached != null
+                    && cached.total > 0
+                    && System.currentTimeMillis() - cached.at < MP3_LAYOUT_TTL_MS) {
+                return new long[]{cached.total, cached.audioStart};
+            }
+            long[] probed = probeRemoteMp3Layout(target);
+            if (probed[0] > 0) {
+                mp3LayoutCache.put(target.url, new Mp3Layout(probed[0], probed[1], System.currentTimeMillis()));
+            }
+            return probed;
+        }
+    }
+
+    private long[] probeRemoteMp3Layout(StreamTarget target) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(target.url).openConnection();
@@ -507,6 +606,461 @@ public class CastProxyServer extends NanoHTTPD {
         int pushStart = found ? syncIdx : 0;
         pb.unread(buf, pushStart, pushLen);
         return found ? syncIdx : 0;
+    }
+
+    // ===================== M4A 起点裁剪（系统 MediaExtractor 重封装） =====================
+
+    private File getRemuxedTarget(StreamTarget target) {
+        synchronized (target.remuxLock) {
+            if (target.remuxedFile != null && target.remuxedFile.exists()) {
+                return target.remuxedFile;
+            }
+            if (target.remuxAttempted) return target.remuxedFile;
+            target.remuxAttempted = true;
+
+            MediaExtractor extractor = new MediaExtractor();
+            File tempSource = null;
+            File rawOut = null;
+            File fastOut = null;
+            MediaMuxer muxer = null;
+            try {
+                boolean opened = false;
+                if (isLocalTarget(target.url)) {
+                    Uri uri = Uri.parse(target.url);
+                    String scheme = uri.getScheme();
+                    if ("content".equals(scheme)) {
+                        extractor.setDataSource(appContext, uri, null);
+                        opened = true;
+                    } else {
+                        String path = "file".equals(scheme) ? uri.getPath() : target.url;
+                        if (path != null) {
+                            extractor.setDataSource(path);
+                            opened = true;
+                        }
+                    }
+                } else {
+                    Map<String, String> hdrs = new HashMap<>();
+                    if (target.headers != null) hdrs.putAll(target.headers);
+                    try {
+                        extractor.setDataSource(target.url, hdrs);
+                        opened = true;
+                    } catch (Exception directErr) {
+                        // 部分直链（重定向/鉴权/冷门站点）MediaExtractor 不能直接连，
+                        // 先落盘再交给它解封装
+                        Log.w(TAG, "M4A extractor URL open failed, downloading: " + directErr.getMessage());
+                        File dir = remuxDir();
+                        tempSource = new File(dir, "src_" + System.nanoTime() + ".m4a");
+                        downloadToFile(target.url, target.headers, tempSource);
+                        extractor.release();
+                        extractor = new MediaExtractor();
+                        extractor.setDataSource(tempSource.getAbsolutePath());
+                        opened = true;
+                    }
+                }
+                if (!opened) return null;
+
+                int audioTrack = -1;
+                long durationUs = -1;
+                for (int attempt = 0; attempt < 2 && audioTrack < 0; attempt++) {
+                    if (attempt == 1) {
+                        // 直连能打开但解析不出音轨（典型：服务器不支持 Range/分块流，媒体提取器无法定位 moov），
+                        // 整段下载到缓存再让 MediaExtractor 按本地文件解析
+                        if (isLocalTarget(target.url) || tempSource != null) break;
+                        try {
+                            File dir = remuxDir();
+                            tempSource = new File(dir, "src_" + System.nanoTime() + ".m4a");
+                            downloadToFile(target.url, target.headers, tempSource);
+                            extractor.release();
+                            extractor = new MediaExtractor();
+                            extractor.setDataSource(tempSource.getAbsolutePath());
+                        } catch (Exception dlErr) {
+                            Log.w(TAG, "M4A download fallback failed: " + dlErr.getMessage());
+                            break;
+                        }
+                    }
+                    int trackCount = extractor.getTrackCount();
+                    for (int i = 0; i < trackCount; i++) {
+                        MediaFormat fmt = extractor.getTrackFormat(i);
+                        String mime = fmt.getString(MediaFormat.KEY_MIME);
+                        if (mime != null && mime.startsWith("audio/")) {
+                            audioTrack = i;
+                            if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                                durationUs = fmt.getLong(MediaFormat.KEY_DURATION);
+                            }
+                            break;
+                        }
+                    }
+                }
+                if (audioTrack < 0) {
+                    Log.w(TAG, "M4A remux: no audio track");
+                    return null;
+                }
+
+                long targetUs = target.startTimeMs > 0
+                        ? Math.round(target.startTimeMs * 1000.0)
+                        : (durationUs > 0 ? Math.round(durationUs * target.startRatio) : 0);
+                if (durationUs > 0 && targetUs > durationUs - 500_000L) {
+                    // 别跳到曲尾最后半秒（没内容可播）
+                    targetUs = Math.max(0, durationUs - 500_000L);
+                }
+
+                extractor.selectTrack(audioTrack);
+                extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                MediaFormat outFormat = extractor.getTrackFormat(audioTrack);
+
+                File dir = remuxDir();
+                cleanupOldRemuxFiles(dir);
+                String baseName = "trim_" + Long.toHexString(System.nanoTime());
+                rawOut = new File(dir, baseName + "_raw.m4a");
+                fastOut = new File(dir, baseName + ".m4a");
+
+                muxer = new MediaMuxer(rawOut.getAbsolutePath(), MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+                int outTrack = muxer.addTrack(outFormat);
+                muxer.start();
+                ByteBuffer buffer = ByteBuffer.allocate(1024 * 1024);
+                MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
+                long firstSampleUs = -1;
+                int sampleCount = 0;
+                boolean started = true;
+                while (true) {
+                    int size = extractor.readSampleData(buffer, 0);
+                    if (size < 0) break;
+                    long sampleUs = extractor.getSampleTime();
+                    if (sampleUs < 0) break;
+                    if (firstSampleUs < 0) firstSampleUs = sampleUs;
+                    info.offset = 0;
+                    info.size = size;
+                    info.presentationTimeUs = Math.max(0, sampleUs - firstSampleUs);
+                    info.flags = (extractor.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                            ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
+                    muxer.writeSampleData(outTrack, buffer, info);
+                    sampleCount++;
+                    if (!extractor.advance()) break;
+                }
+                try {
+                    muxer.stop();
+                } finally {
+                    muxer.release();
+                    muxer = null;
+                }
+                if (sampleCount == 0) {
+                    Log.w(TAG, "M4A remux produced 0 samples targetUs=" + targetUs);
+                    return null;
+                }
+
+                boolean fastStarted = tryFaststart(rawOut, fastOut);
+                File result = fastStarted ? fastOut : rawOut;
+                target.remuxedFile = result;
+                if (fastStarted && rawOut.exists() && rawOut != result) rawOut.delete();
+                if (!fastStarted && fastOut.exists() && fastOut != result) fastOut.delete();
+                Log.i(TAG, "M4A remux done: targetUs=" + targetUs + " samples=" + sampleCount
+                        + " faststart=" + fastStarted + " len=" + result.length());
+                rawOut = null;
+                fastOut = null;
+                return result;
+            } catch (Exception e) {
+                Log.e(TAG, "M4A remux failed", e);
+                return null;
+            } finally {
+                try { if (muxer != null) muxer.release(); } catch (Exception ignored) {}
+                try { extractor.release(); } catch (Exception ignored) {}
+                if (tempSource != null && tempSource.exists()) tempSource.delete();
+                if (rawOut != null && rawOut.exists() && rawOut != target.remuxedFile) rawOut.delete();
+                if (fastOut != null && fastOut.exists() && fastOut != target.remuxedFile) fastOut.delete();
+            }
+        }
+    }
+
+    private File remuxDir() {
+        File dir = new File(appContext.getCacheDir(), "cast_remux");
+        if (!dir.exists()) dir.mkdirs();
+        return dir;
+    }
+
+    private void cleanupOldRemuxFiles(File dir) {
+        try {
+            File[] files = dir.listFiles();
+            if (files == null) return;
+            long cutoff = System.currentTimeMillis() - 6L * 3600_000L;
+            for (File f : files) {
+                if (f.isFile() && f.lastModified() < cutoff) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void downloadToFile(String urlStr, Map<String, String> headers, File dest) throws IOException {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(urlStr).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", DEFAULT_UA);
+            if (headers != null) {
+                for (Map.Entry<String, String> entry : headers.entrySet()) {
+                    conn.setRequestProperty(entry.getKey(), entry.getValue());
+                }
+            }
+            conn.connect();
+            int code = conn.getResponseCode();
+            if (code < 200 || code >= 300) throw new IOException("Download failed HTTP " + code);
+            try (InputStream in = conn.getInputStream();
+                 FileOutputStream out = new FileOutputStream(dest)) {
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private Response serveFileRange(File file, String mime, IHTTPSession session) throws IOException {
+        long totalLength = file.length();
+        if (totalLength <= 0) {
+            return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "Empty stream");
+        }
+        String rangeHeader = session.getHeaders().get("range");
+        boolean hasRange = rangeHeader != null && rangeHeader.startsWith("bytes=");
+        long start = 0;
+        long end = totalLength - 1;
+        if (hasRange) {
+            String rangeSpec = rangeHeader.substring("bytes=".length()).trim();
+            int dashIdx = rangeSpec.indexOf('-');
+            if (dashIdx >= 0) {
+                String startStr = rangeSpec.substring(0, dashIdx).trim();
+                String endStr = rangeSpec.substring(dashIdx + 1).trim();
+                try {
+                    if (!startStr.isEmpty()) start = Long.parseLong(startStr);
+                    else if (!endStr.isEmpty()) start = Math.max(0, totalLength - Long.parseLong(endStr));
+                    if (!endStr.isEmpty() && !startStr.isEmpty()) {
+                        end = Math.min(totalLength - 1, Long.parseLong(endStr));
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+            if (start < 0 || start >= totalLength || end < start) {
+                Response err = newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE, "text/plain", "");
+                err.addHeader("Content-Range", "bytes */" + totalLength);
+                return err;
+            }
+        } else {
+            start = 0;
+            end = totalLength - 1;
+        }
+
+        long contentLength = end - start + 1;
+        long finalStart = start;
+        long finalEnd = end;
+        if (Method.HEAD.equals(session.getMethod())) {
+            Response head = newFixedLengthResponse(
+                    hasRange ? Response.Status.PARTIAL_CONTENT : Response.Status.OK, mime, "");
+            head.addHeader("Content-Length", String.valueOf(contentLength));
+            head.addHeader("Accept-Ranges", "bytes");
+            if (hasRange) {
+                head.addHeader("Content-Range", "bytes " + finalStart + "-" + finalEnd + "/" + totalLength);
+            }
+            return head;
+        }
+
+        FileInputStream fis = new FileInputStream(file);
+        try {
+            skipFully(fis, finalStart);
+        } catch (IOException e) {
+            try { fis.close(); } catch (IOException ignored) {}
+            throw e;
+        }
+        InputStream bounded = new BoundedInputStream(fis, contentLength);
+        Response response = newFixedLengthResponse(
+                hasRange ? Response.Status.PARTIAL_CONTENT : Response.Status.OK,
+                mime,
+                bounded,
+                contentLength
+        );
+        response.addHeader("Accept-Ranges", "bytes");
+        if (hasRange) {
+            response.addHeader("Content-Range", "bytes " + finalStart + "-" + finalEnd + "/" + totalLength);
+        }
+        response.addHeader("Access-Control-Allow-Origin", "*");
+        return response;
+    }
+
+    /**
+     * 把 MediaMuxer 默认写出的 [ftyp, mdat, moov] 重排为 [ftyp, moov, mdat]（faststart），
+     * 同时修正 moov 里所有 stco/co64 的 chunk 字节偏移。
+     * 小爱音箱对 M4A 只发顺序请求、不回头取尾部 moov，不前置会播不了。
+     */
+    private static boolean tryFaststart(File in, File out) {
+        try {
+            if (in.length() > 64L * 1024 * 1024) return false;
+            byte[] data = readAllBytes(in);
+            List<int[]> boxes = new ArrayList<>(); // {start, size, headerSize} plus type separately
+            List<String> types = new ArrayList<>();
+            int pos = 0;
+            while (pos + 8 <= data.length) {
+                long size = readU32(data, pos);
+                int header = 8;
+                if (size == 1) {
+                    if (pos + 16 > data.length) break;
+                    size = readU64(data, pos + 8);
+                    header = 16;
+                } else if (size == 0) {
+                    size = data.length - pos;
+                }
+                if (size < header || pos + size > data.length) break;
+                String type = new String(data, pos + 4, 4, StandardCharsets.ISO_8859_1);
+                boxes.add(new int[]{pos, (int) size, header});
+                types.add(type);
+                pos += (int) size;
+            }
+            int ftypIdx = -1, moovIdx = -1, mdatIdx = -1;
+            int mdatCount = 0;
+            for (int i = 0; i < types.size(); i++) {
+                String t = types.get(i);
+                if ("ftyp".equals(t) && ftypIdx < 0) ftypIdx = i;
+                else if ("moov".equals(t) && moovIdx < 0) moovIdx = i;
+                else if ("mdat".equals(t)) {
+                    if (mdatIdx < 0) mdatIdx = i;
+                    mdatCount++;
+                }
+            }
+            if (moovIdx < 0 || mdatIdx < 0 || mdatCount != 1) return false;
+
+            // 新顺序：ftyp（若有）, moov, 其它非 mdat 盒, mdat
+            List<Integer> order = new ArrayList<>();
+            if (ftypIdx >= 0) order.add(ftypIdx);
+            order.add(moovIdx);
+            for (int i = 0; i < boxes.size(); i++) {
+                if (i == ftypIdx || i == moovIdx || i == mdatIdx) continue;
+                order.add(i);
+            }
+            order.add(mdatIdx);
+
+            int[] mdatBox = boxes.get(mdatIdx);
+            long mdatPayloadLen = (long) mdatBox[1] - mdatBox[2];
+            if (mdatPayloadLen + 8 > 0xFFFFFFFFL) return false; // 不支持 >4GB 的 mdat
+            long newMdatStart = 0;
+            for (int idx : order) {
+                if (idx == mdatIdx) break;
+                newMdatStart += boxes.get(idx)[1];
+            }
+            long newMdatDataOffset = newMdatStart + 8;
+            long origMdatDataOffset = mdatBox[0] + mdatBox[2];
+            long delta = newMdatDataOffset - origMdatDataOffset;
+
+            // 复制 moov 并修正 stco/co64
+            int[] moovBox = boxes.get(moovIdx);
+            byte[] moovData = Arrays.copyOfRange(data, moovBox[0], moovBox[0] + moovBox[1]);
+            if (!patchChunkOffsets(moovData, 0, moovData.length, delta)) return false;
+
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(data.length);
+            for (int idx : order) {
+                if (idx == moovIdx) {
+                    bos.write(moovData);
+                    continue;
+                }
+                if (idx == mdatIdx) {
+                    int[] mb = boxes.get(idx);
+                    int payloadStart = mb[0] + mb[2];
+                    byte[] header = new byte[8];
+                    writeU32(header, 0, (long) mdatPayloadLen + 8);
+                    header[4] = 'm'; header[5] = 'd'; header[6] = 'a'; header[7] = 't';
+                    bos.write(header);
+                    bos.write(data, payloadStart, (int) mdatPayloadLen);
+                    continue;
+                }
+                int[] b = boxes.get(idx);
+                bos.write(data, b[0], b[1]);
+            }
+            byte[] result = bos.toByteArray();
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                fos.write(result);
+            }
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "M4A faststart failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private static boolean patchChunkOffsets(byte[] buf, int start, int end, long delta) {
+        int pos = start;
+        while (pos + 8 <= end) {
+            long size = readU32(buf, pos);
+            int header = 8;
+            if (size == 1) {
+                if (pos + 16 > end) return false;
+                size = readU64(buf, pos + 8);
+                header = 16;
+            } else if (size == 0) {
+                size = end - pos;
+            }
+            if (size < header || pos + size > end) return false;
+            String type = new String(buf, pos + 4, 4, StandardCharsets.ISO_8859_1);
+            int payload = pos + header;
+            int payloadEnd = (int) (pos + size);
+            if ("stco".equals(type) || "co64".equals(type)) {
+                if (payload + 8 > payloadEnd) return false;
+                long count = readU32(buf, payload + 4);
+                int entryPos = payload + 8;
+                int entrySize = "co64".equals(type) ? 8 : 4;
+                if (count > 0 && entryPos + count * entrySize > payloadEnd) return false;
+                for (int i = 0; i < count; i++, entryPos += entrySize) {
+                    if (entrySize == 4) {
+                        long v = readU32(buf, entryPos) + delta;
+                        if (v < 0 || v > 0xFFFFFFFFL) return false;
+                        writeU32(buf, entryPos, v);
+                    } else {
+                        long v = readU64(buf, entryPos) + delta;
+                        writeU64(buf, entryPos, v);
+                    }
+                }
+            } else if ("moov".equals(type) || "trak".equals(type) || "mdia".equals(type)
+                    || "minf".equals(type) || "stbl".equals(type) || "edts".equals(type)
+                    || "udta".equals(type)) {
+                if (!patchChunkOffsets(buf, payload, payloadEnd, delta)) return false;
+            }
+            pos = payloadEnd;
+        }
+        return true;
+    }
+
+    private static byte[] readAllBytes(File file) throws IOException {
+        try (FileInputStream in = new FileInputStream(file);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return out.toByteArray();
+        }
+    }
+
+    private static long readU32(byte[] b, int off) {
+        return ((long) (b[off] & 0xFF) << 24)
+                | ((long) (b[off + 1] & 0xFF) << 16)
+                | ((long) (b[off + 2] & 0xFF) << 8)
+                | (long) (b[off + 3] & 0xFF);
+    }
+
+    private static long readU64(byte[] b, int off) {
+        return (readU32(b, off) << 32) | readU32(b, off + 4);
+    }
+
+    private static void writeU32(byte[] b, int off, long v) {
+        b[off] = (byte) ((v >>> 24) & 0xFF);
+        b[off + 1] = (byte) ((v >>> 16) & 0xFF);
+        b[off + 2] = (byte) ((v >>> 8) & 0xFF);
+        b[off + 3] = (byte) (v & 0xFF);
+    }
+
+    private static void writeU64(byte[] b, int off, long v) {
+        writeU32(b, off, (v >>> 32) & 0xFFFFFFFFL);
+        writeU32(b, off + 4, v & 0xFFFFFFFFL);
     }
 
     public static String guessExtension(String url, String mimeType) {

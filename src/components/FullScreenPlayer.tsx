@@ -76,6 +76,7 @@ import { LandscapePlayer } from "@/components/LandscapePlayer";
 import { beginArmCut, notifyArmReady } from "@/lib/vinyl-arm";
 import { XiaoAiCastDrawer } from "@/components/XiaoAiCastDrawer";
 import { useXiaoAiStore } from "@/store/xiaoai-store";
+import { useDirectCastLongPress } from "@/hooks/useDirectCastLongPress";
 import { IS_NATIVE } from "@/lib/api/config";
 
 /**
@@ -292,6 +293,9 @@ export function FullScreenPlayer({
   const isMounted = useMounted();
   const [xiaoAiOpen, setXiaoAiOpen] = useState(false);
   const xiaoAiCastEnabled = useXiaoAiStore((s) => s.castEnabled);
+  const castLongPressHandlers = useDirectCastLongPress(() =>
+    setXiaoAiOpen(true)
+  );
   /** 横屏沉浸模式：手动进入后锁定横屏，由独立的 LandscapePlayer 渲染 */
   const {
     isLandscapeMode,
@@ -1219,19 +1223,26 @@ export function FullScreenPlayer({
                 variant="ghost"
                 size="icon"
                 className={cn(
-                  "h-10 w-10 touch-manipulation hover:bg-white/10 hover:text-white",
-                  xiaoAiCastEnabled ? "text-primary" : "text-white/70"
+                  "h-10 w-10 touch-manipulation",
+                  xiaoAiCastEnabled
+                    ? "hover:bg-transparent"
+                    : "text-white/70 hover:bg-white/10 hover:text-white"
                 )}
                 aria-label="投放到小爱音箱"
-                title="投放到小爱音箱"
-                onTouchStart={(e) => e.stopPropagation()}
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setXiaoAiOpen(true);
-                }}
+                title={
+                  xiaoAiCastEnabled
+                    ? "正在投放到小爱音箱（长按停止投放）"
+                    : "投放到小爱音箱（长按直接投放）"
+                }
+                {...castLongPressHandlers}
               >
-                <Cast className="h-5 w-5" />
+                {xiaoAiCastEnabled ? (
+                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-green-500 text-[#fff]">
+                    <Cast className="h-5 w-5" />
+                  </span>
+                ) : (
+                  <Cast className="h-5 w-5" />
+                )}
               </Button>
             )}
             {currentTrack && (

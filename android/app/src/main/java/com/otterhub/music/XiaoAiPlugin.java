@@ -63,6 +63,20 @@ public class XiaoAiPlugin extends Plugin {
     private CastProxyServer castProxyServer;
     private PowerManager.WakeLock castWakeLock;
     private WifiManager.WifiLock castWifiLock;
+    /** 投放期间是否由原生层拦截手机音量键转去调音箱音量（由网页层同步） */
+    private static volatile boolean volumeKeyCaptureEnabled = false;
+
+    public static boolean isVolumeKeyCaptureEnabled() {
+        return volumeKeyCaptureEnabled;
+    }
+
+    @PluginMethod
+    public void setVolumeKeyCapture(PluginCall call) {
+        JSObject data = call.getData();
+        boolean enabled = data != null && data.optBoolean("enabled", false);
+        volumeKeyCaptureEnabled = enabled;
+        call.resolve();
+    }
 
     private static String buildSmarthomeUa(String deviceId) {
         return "Android-7.1.1-1.0.0-ONEPLUS A3010-136-" + deviceId
@@ -832,6 +846,8 @@ public class XiaoAiPlugin extends Plugin {
         String mimeType = call.getString("mimeType");
         Double startRatioObj = call.getDouble("startRatio", 0.0);
         double startRatio = startRatioObj != null ? startRatioObj : 0.0;
+        Double startTimeObj = call.getDouble("startTimeMs", -1.0);
+        double startTimeMs = startTimeObj != null ? startTimeObj : -1.0;
         JSObject headersObj = call.getObject("headers");
         Map<String, String> headers = new HashMap<>();
         if (headersObj != null) {
@@ -852,7 +868,7 @@ public class XiaoAiPlugin extends Plugin {
                 return;
             }
             int port = ensureCastProxyStarted();
-            String token = castProxyServer.registerTarget(url, headers, mimeType, startRatio);
+            String token = castProxyServer.registerTarget(url, headers, mimeType, startRatio, startTimeMs);
             String ext = CastProxyServer.guessExtension(url, mimeType);
             String proxyUrl = "http://" + lanIp + ":" + port + "/cast/" + token + ext;
 

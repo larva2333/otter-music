@@ -16,6 +16,7 @@ import { t2s } from "@/lib/utils/t2s";
 import { cn } from "@/lib/utils";
 import { formatCount } from "@/lib/utils/format-count";
 import { usePagerSwipe } from "@/hooks/use-pager-swipe";
+import { useTabIndicatorSync } from "@/hooks/use-tab-indicator-sync";
 import {
   COMMENT_SOURCE_LABEL,
   getCommentSourceShort,
@@ -175,6 +176,8 @@ function CommentsPager({
   hot,
   fresh,
   onLoadMore,
+  onTrackDrag,
+  onTrackSettle,
 }: {
   open: boolean;
   tab: CommentTab;
@@ -182,6 +185,8 @@ function CommentsPager({
   hot: TabState;
   fresh: TabState;
   onLoadMore: (tab: CommentTab, nextPage: number) => void;
+  onTrackDrag: (index: number, ratio: number) => void;
+  onTrackSettle: (targetIndex: number, animate: boolean) => void;
 }) {
   const pagerViewportRef = useRef<HTMLDivElement>(null);
   const pagerTrackRef = useRef<HTMLDivElement>(null);
@@ -197,6 +202,8 @@ function CommentsPager({
         if (next) onTabChange(next);
       },
       enabled: open,
+      onTrackDrag,
+      onTrackSettle,
     }
   );
 
@@ -241,6 +248,22 @@ export function MusicCommentsDrawer({
   const [fresh, setFresh] = useState<TabState>(emptyTab);
   const [sourceDrawerOpen, setSourceDrawerOpen] = useState(false);
   const commentSource = useMusicStore((s) => s.commentSource);
+  // 热门/最新 横线与分页轨道共用同一套平滑滑块：左右滑评论时横线跟手插值平移
+  const tabsBarRef = useRef<HTMLDivElement>(null);
+  const activeTabIndex = TABS.indexOf(tab);
+  const {
+    indicatorRef,
+    hasIndicator,
+    initialRect,
+    handleTrackDrag,
+    handleTrackSettle,
+  } = useTabIndicatorSync({
+    barRef: tabsBarRef,
+    activeIndex: activeTabIndex,
+    ids: TABS,
+    attrName: "data-comment-tab",
+    measureKey: open,
+  });
 
   const state = tab === "hot" ? hot : fresh;
   const hotRef = useRef(hot);
@@ -378,7 +401,10 @@ export function MusicCommentsDrawer({
               </button>
             </div>
             {/* 热门 / 最新切换；左右跟手滑动可见另一侧内容 */}
-            <div className="mt-4 flex gap-5 border-b border-border/30">
+            <div
+              ref={tabsBarRef}
+              className="relative mt-4 flex gap-5 border-b border-border/30"
+            >
               {(
                 [
                   { key: "hot", label: "热门评论" },
@@ -387,6 +413,7 @@ export function MusicCommentsDrawer({
               ).map(({ key, label }) => (
                 <button
                   key={key}
+                  data-comment-tab={key}
                   type="button"
                   onClick={() => handleTabChange(key)}
                   className={cn(
@@ -397,11 +424,19 @@ export function MusicCommentsDrawer({
                   )}
                 >
                   {label}
-                  {tab === key && (
-                    <span className="absolute inset-x-0 -bottom-px h-0.5 rounded-full bg-primary" />
-                  )}
                 </button>
               ))}
+              {hasIndicator && initialRect && (
+                <div
+                  ref={indicatorRef}
+                  aria-hidden
+                  className="pointer-events-none absolute -bottom-px left-0 h-0.5 rounded-full bg-primary"
+                  style={{
+                    transform: `translate3d(${initialRect.left}px, ${initialRect.top}px, 0)`,
+                    width: initialRect.width,
+                  }}
+                />
+              )}
             </div>
           </DrawerHeader>
 
@@ -412,6 +447,8 @@ export function MusicCommentsDrawer({
             hot={hot}
             fresh={fresh}
             onLoadMore={handleLoadMore}
+            onTrackDrag={handleTrackDrag}
+            onTrackSettle={handleTrackSettle}
           />
         </DrawerContent>
       </Drawer>

@@ -58,18 +58,29 @@ export const KaraokeText = memo(function KaraokeText({
       if (now - last < KARAOKE_FRAME_MS) return;
       last = now;
 
-      const isCasting = useXiaoAiStore.getState().castEnabled;
+      const xiaoaiState = useXiaoAiStore.getState();
       let current: number;
-      if (isCasting) {
+      if (xiaoaiState.castEnabled) {
         const storeTime = useMusicStore.getState().currentAudioTime;
         if (Math.abs(storeTime - lastStoreTime) > 0.05) {
           lastStoreTime = storeTime;
           anchorPerf = now;
         }
-        current = lastStoreTime + Math.max(0, (now - anchorPerf) / 1000);
+        // 只在投放播放中补帧；store 冻结（音箱缓冲中/暂停）时不能无限外推，
+        // 否则本地歌词会一路超前于实际出声位置
+        const extrapolated =
+          xiaoaiState.castingState === "playing"
+            ? Math.min(0.4, Math.max(0, (now - anchorPerf) / 1000))
+            : 0;
+        current = lastStoreTime + extrapolated;
       } else {
+        // 切回本机时音频还在加载（src 尚未就绪/currentTime 被重置为 0），
+        // 先用 store 里的投放同步进度，避免歌词闪回开头
+        const msState = useMusicStore.getState();
         current =
-          audio?.currentTime ?? useMusicStore.getState().currentAudioTime;
+          audio && !msState.isLoading
+            ? audio.currentTime
+            : msState.currentAudioTime;
       }
       const ms = (current - lineTime - lyricOffset) * 1000;
 

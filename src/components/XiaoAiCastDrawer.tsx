@@ -279,11 +279,43 @@ export function XiaoAiCastDrawer({
   };
 
   const handleVolumeCommit = async (values: number[]) => {
-    const vol = values[0];
-    if (typeof vol !== "number" || !selectedDeviceId) return;
-    setSpeakerVolume(vol);
+    const raw = values[0];
+    if (typeof raw !== "number" || !selectedDeviceId) return;
+    const xiaoai = useXiaoAiStore.getState();
+    if (raw <= 0) {
+      // 固件最低可听音量是 5（设 0 仍会出声）；0% 通过暂停音箱实现真正静音
+      xiaoai.setSpeakerVolume(0);
+      xiaoai.setSpeakerMuted(true);
+      try {
+        await playerPause(selectedDeviceId);
+        const latest = useXiaoAiStore.getState();
+        if (
+          latest.selectedDeviceId === selectedDeviceId &&
+          latest.speakerMuted
+        ) {
+          latest.setSpeakerPausedByMute(true);
+          if (latest.castEnabled) latest.setCastingState("paused");
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : "调节音量失败");
+      }
+      return;
+    }
+    const target = Math.max(5, Math.min(100, Math.round(raw)));
+    const wasPausedByMute = xiaoai.speakerPausedByMute;
+    xiaoai.setSpeakerVolume(target);
+    xiaoai.setSpeakerMuted(false);
+    xiaoai.setSpeakerPausedByMute(false);
     try {
-      await playerSetVolume(selectedDeviceId, vol);
+      await playerSetVolume(selectedDeviceId, target);
+      if (
+        wasPausedByMute &&
+        useMusicStore.getState().isPlaying &&
+        useXiaoAiStore.getState().castEnabled
+      ) {
+        await playerPlay(selectedDeviceId);
+        useXiaoAiStore.getState().setCastingState("playing");
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "调节音量失败");
     }
@@ -801,14 +833,16 @@ export function XiaoAiCastDrawer({
                         音箱音量
                       </span>
                       <span className="font-medium tabular-nums">
-                        {speakerVolume ?? "--"}%
+                        {speakerVolume === 0
+                          ? "静音"
+                          : `${speakerVolume ?? "--"}%`}
                       </span>
                     </div>
                     <Slider
                       value={[speakerVolume ?? 40]}
                       min={0}
                       max={100}
-                      step={1}
+                      step={5}
                       onValueChange={(v) => setSpeakerVolume(v[0] ?? 40)}
                       onValueCommit={handleVolumeCommit}
                     />

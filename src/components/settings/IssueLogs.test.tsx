@@ -86,4 +86,26 @@ describe("IssueLogs 级别筛选", () => {
     clickText("error");
     expect(textareaValue()).toBe("暂无日志记录");
   });
+
+  it("日志为空时点右侧「暂无」也能打开诊断日志抽屉", () => {
+    logger.clear();
+    render();
+
+    const entry = Array.from(document.querySelectorAll("div")).find(
+      (el) =>
+        String(el.className).includes("px-4 py-3") &&
+        el.textContent?.includes("诊断日志")
+    );
+    expect(entry).toBeTruthy();
+    const emptyHint = Array.from(entry!.querySelectorAll("span")).find(
+      (el) => el.textContent === "暂无"
+    );
+    expect(emptyHint).toBeTruthy();
+
+    act(() =>
+      emptyHint!.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    );
+
+    expect(textareaValue()).toBe("暂无日志记录");
+  });
 });

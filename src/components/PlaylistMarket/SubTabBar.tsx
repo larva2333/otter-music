@@ -91,7 +91,7 @@ export function SubTabBar({
         <div
           ref={indicatorRef}
           aria-hidden
-          className="pointer-events-none absolute bottom-0 left-0 h-[2.5px] rounded-full bg-primary"
+          className="pointer-events-none absolute -bottom-px left-0 h-[2.5px] rounded-full bg-primary"
           style={{
             transform: `translate3d(${initialRect.left}px, ${initialRect.top}px, 0)`,
             width: initialRect.width,

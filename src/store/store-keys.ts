@@ -15,4 +15,5 @@ export enum storeKey {
   UrlCacheStore = "oh_url_cache_store",
   WebdavStore = "oh_webdav_store",
   UiPrefsStore = "oh_ui_prefs_store",
+  XiaoAiStore = "oh_xiaoai_store",
 }

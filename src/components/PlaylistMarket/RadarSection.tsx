@@ -1,6 +1,11 @@
 import { useNavigate } from "react-router-dom";
 import type { MarketPlaylist } from "@/lib/netease/netease-types";
 import { PlaylistGrid } from "./PlaylistGrid";
+import {
+  MarketPaneShell,
+  MarketSubHeader,
+  type MarketSectionProps,
+} from "./MarketPaneShell";
 
 /**
  * 官方算法歌单（每日更新）。id 为网易固定歌单 id，
@@ -83,19 +88,31 @@ const RADAR_PLAYLISTS: MarketPlaylist[] = [
 ];
 
 /** 发现页「雷达」分类：官方雷达歌单卡片 */
-export function RadarSection() {
+export function RadarSection({
+  barId = "radar",
+  isActive = true,
+  onScrollNode,
+}: MarketSectionProps = {}) {
   const navigate = useNavigate();
   return (
-    <div className="px-4 pb-bottom-stack">
-      <div className="flex items-center -mx-4 px-5 h-[52px] pt-1 border-b mb-4">
-        <h2 className="text-base font-bold text-foreground tracking-wide truncate">
-          官方雷达
-        </h2>
+    <MarketPaneShell
+      barId={barId}
+      isActive={isActive}
+      scrollRef={onScrollNode}
+      header={
+        <MarketSubHeader>
+          <h2 className="text-base font-bold text-foreground tracking-wide truncate">
+            官方雷达
+          </h2>
+        </MarketSubHeader>
+      }
+    >
+      <div className="px-4 pt-4 pb-bottom-stack">
+        <PlaylistGrid
+          list={RADAR_PLAYLISTS}
+          onClick={(id) => navigate(`/netease-playlist/${id}`)}
+        />
       </div>
-      <PlaylistGrid
-        list={RADAR_PLAYLISTS}
-        onClick={(id) => navigate(`/netease-playlist/${id}`)}
-      />
-    </div>
+    </MarketPaneShell>
   );
 }

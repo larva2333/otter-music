@@ -13,6 +13,7 @@ import { useAudioPreloader } from "@/hooks/useAudioPreloader";
 import { useAudioRouteSafety } from "@/hooks/useAudioRouteSafety";
 import { useCarLyric } from "@/hooks/useCarLyric";
 import { useDesktopLyric } from "@/hooks/useDesktopLyric";
+import { useXiaoAiCast } from "@/hooks/useXiaoAiCast";
 
 /** 延后预取相邻曲目封面，避开切歌瞬间 600ms 唱臂/滑入动画窗口 */
 const COVER_PREFETCH_DELAY_MS = 750;
@@ -61,6 +62,7 @@ export function GlobalMusicPlayer() {
   useMediaSessionIntegration(audioRef, coverUrl);
   useCarLyric();
   useDesktopLyric();
+  useXiaoAiCast(audioRef);
   useAudioPreloader(audioRef);
 
   return (

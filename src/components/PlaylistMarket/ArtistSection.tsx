@@ -12,6 +12,11 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Drawer, DrawerContent, DrawerTrigger } from "@/components/ui/drawer";
 import { cn } from "@/lib/utils";
 import { t2s } from "@/lib/utils/t2s";
+import {
+  MarketPaneShell,
+  MarketSubHeader,
+  type MarketSectionProps,
+} from "./MarketPaneShell";
 
 /** 周杰伦（网易云歌手 id），固定在列表第一位 */
 const JAY_CHOU_ID = 6452;
@@ -133,7 +138,11 @@ function FilterGroup({
  * 发现页「歌手」分类：歌手榜 + 地区/类型筛选（单选）。
  * 圆形头像四列网格，点击进入歌手详情页 /netease-artist/:id。
  */
-export function ArtistSection() {
+export function ArtistSection({
+  barId = "artist",
+  isActive = true,
+  onScrollNode,
+}: MarketSectionProps = {}) {
   const navigate = useNavigate();
   const [area, setArea] = useState("-1");
   const [type, setType] = useState("-1");
@@ -218,126 +227,135 @@ export function ArtistSection() {
     return parts.length > 0 ? parts.join(" · ") : "热门歌手";
   }, [area, type, initial]);
 
-  return (
-    <div className="px-4 pb-bottom-stack">
-      {/* 标题行：标题与筛选按钮都可打开抽屉；抽屉内选完要点「确认」才筛选 */}
-      <div className="flex items-center gap-2 -mx-4 px-5 h-[52px] pt-1 border-b mb-4">
-        <Drawer open={drawerOpen} onOpenChange={setDrawerOpen}>
-          <DrawerTrigger asChild>
-            <button
-              type="button"
-              className="flex items-center gap-2 cursor-pointer select-none text-left"
-              aria-label="筛选歌手"
-            >
-              <span className="text-base font-bold text-foreground tracking-wide truncate">
-                {titleLabel}
-              </span>
-              <span className="h-8 w-8 rounded-full shrink-0 flex items-center justify-center bg-secondary/50 hover:bg-secondary transition-colors">
-                <LayoutGrid className="h-4 w-4 text-muted-foreground" />
-              </span>
-            </button>
-          </DrawerTrigger>
-          <DrawerContent className="max-h-[70vh]">
-            <ScrollArea className="px-6 pb-8 pt-3 overflow-y-auto">
-              <div className="space-y-5">
-                <FilterGroup
-                  title="地区"
-                  options={AREA_OPTIONS}
-                  value={draft.area}
-                  onSelect={handleSelect("area")}
-                  cols={6}
-                />
-                <FilterGroup
-                  title="类型"
-                  options={TYPE_OPTIONS}
-                  value={draft.type}
-                  onSelect={handleSelect("type")}
-                />
-                <FilterGroup
-                  title="首字母"
-                  options={INITIAL_OPTIONS}
-                  value={draft.initial}
-                  onSelect={handleSelect("initial")}
-                  cols={7}
-                />
-                {/* 底部操作：重置草稿 / 确认应用（要点确认才会筛选） */}
-                <div className="flex gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={handleReset}
-                    className={cn(
-                      "h-9 flex-1 rounded-full text-sm flex items-center justify-center gap-1.5 transition-colors",
-                      isDefaultDraft
-                        ? "text-muted-foreground/40 bg-secondary/30"
-                        : "text-foreground bg-secondary/70 hover:bg-secondary"
-                    )}
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    重置
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleConfirm}
-                    className="h-9 flex-1 rounded-full text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
-                  >
-                    确认
-                  </button>
-                </div>
+  const header = (
+    /* 标题行：固定在顶部；标题与筛选按钮都可打开抽屉；抽屉内选完要点「确认」才筛选 */
+    <MarketSubHeader className="gap-2">
+      <Drawer open={drawerOpen} onOpenChange={setDrawerOpen}>
+        <DrawerTrigger asChild>
+          <button
+            type="button"
+            className="flex items-center gap-2 cursor-pointer select-none text-left"
+            aria-label="筛选歌手"
+          >
+            <span className="text-base font-bold text-foreground tracking-wide truncate">
+              {titleLabel}
+            </span>
+            <span className="h-8 w-8 rounded-full shrink-0 flex items-center justify-center bg-secondary/50 hover:bg-secondary transition-colors">
+              <LayoutGrid className="h-4 w-4 text-muted-foreground" />
+            </span>
+          </button>
+        </DrawerTrigger>
+        <DrawerContent className="max-h-[70vh]">
+          <ScrollArea className="px-6 pb-8 pt-3 overflow-y-auto">
+            <div className="space-y-5">
+              <FilterGroup
+                title="地区"
+                options={AREA_OPTIONS}
+                value={draft.area}
+                onSelect={handleSelect("area")}
+                cols={6}
+              />
+              <FilterGroup
+                title="类型"
+                options={TYPE_OPTIONS}
+                value={draft.type}
+                onSelect={handleSelect("type")}
+              />
+              <FilterGroup
+                title="首字母"
+                options={INITIAL_OPTIONS}
+                value={draft.initial}
+                onSelect={handleSelect("initial")}
+                cols={7}
+              />
+              {/* 底部操作：重置草稿 / 确认应用（要点确认才会筛选） */}
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleReset}
+                  className={cn(
+                    "h-9 flex-1 rounded-full text-sm flex items-center justify-center gap-1.5 transition-colors",
+                    isDefaultDraft
+                      ? "text-muted-foreground/40 bg-secondary/30"
+                      : "text-foreground bg-secondary/70 hover:bg-secondary"
+                  )}
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  重置
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirm}
+                  className="h-9 flex-1 rounded-full text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
+                >
+                  确认
+                </button>
               </div>
-            </ScrollArea>
-          </DrawerContent>
-        </Drawer>
-      </div>
-
-      {loading && artists.length === 0 ? (
-        <div className="grid grid-cols-4 gap-x-2.5 gap-y-4">
-          {Array.from({ length: 12 }).map((_, i) => (
-            <div key={i} className="flex flex-col items-center gap-2">
-              <div className="w-full aspect-square rounded-full bg-secondary animate-pulse" />
-              <div className="h-4 w-2/3 rounded bg-secondary animate-pulse" />
             </div>
-          ))}
-        </div>
-      ) : artists.length === 0 ? (
-        <p className="text-sm text-muted-foreground text-center py-16">
-          暂无歌手数据
-        </p>
-      ) : (
-        <div
-          className={cn(
-            "grid grid-cols-4 gap-x-2.5 gap-y-4",
-            loading && "opacity-60"
-          )}
-        >
-          {artists.map((artist, index) => (
-            <button
-              key={artist.id}
-              type="button"
-              onClick={() => navigate(`/netease-artist/${artist.id}`)}
-              className="flex flex-col items-center gap-2 min-w-0 group"
-            >
-              <div className="relative w-full aspect-square rounded-full overflow-hidden bg-secondary">
-                {artist.picUrl ? (
-                  <CachedImage
-                    src={artist.picUrl}
-                    alt=""
-                    size={300}
-                    shimmerDelay={(index % 6) * 60}
-                    className="transition-transform duration-300 group-active:scale-95"
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-muted-foreground text-lg">
-                    {t2s(artist.name).slice(0, 1)}
-                  </div>
-                )}
+          </ScrollArea>
+        </DrawerContent>
+      </Drawer>
+    </MarketSubHeader>
+  );
+
+  return (
+    <MarketPaneShell
+      header={header}
+      barId={barId}
+      isActive={isActive}
+      scrollRef={onScrollNode}
+    >
+      <div className="px-4 pt-4 pb-bottom-stack">
+        {loading && artists.length === 0 ? (
+          <div className="grid grid-cols-4 gap-x-2.5 gap-y-4">
+            {Array.from({ length: 12 }).map((_, i) => (
+              <div key={i} className="flex flex-col items-center gap-2">
+                <div className="w-full aspect-square rounded-full bg-secondary animate-pulse" />
+                <div className="h-4 w-2/3 rounded bg-secondary animate-pulse" />
               </div>
-              <span className="text-sm text-foreground line-clamp-1 w-full text-center">
-                {t2s(artist.name)}
-              </span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+            ))}
+          </div>
+        ) : artists.length === 0 ? (
+          <p className="text-sm text-muted-foreground text-center py-16">
+            暂无歌手数据
+          </p>
+        ) : (
+          <div
+            className={cn(
+              "grid grid-cols-4 gap-x-2.5 gap-y-4",
+              loading && "opacity-60"
+            )}
+          >
+            {artists.map((artist, index) => (
+              <button
+                key={artist.id}
+                type="button"
+                onClick={() => navigate(`/netease-artist/${artist.id}`)}
+                className="flex flex-col items-center gap-2 min-w-0 group"
+              >
+                <div className="relative w-full aspect-square rounded-full overflow-hidden bg-secondary">
+                  {artist.picUrl ? (
+                    <CachedImage
+                      src={artist.picUrl}
+                      alt=""
+                      size={300}
+                      shimmerDelay={(index % 6) * 60}
+                      className="transition-transform duration-300 group-active:scale-95"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-muted-foreground text-lg">
+                      {t2s(artist.name).slice(0, 1)}
+                    </div>
+                  )}
+                </div>
+                <span className="text-sm text-foreground line-clamp-1 w-full text-center">
+                  {t2s(artist.name)}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </MarketPaneShell>
   );
 }

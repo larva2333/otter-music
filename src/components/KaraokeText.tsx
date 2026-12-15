@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import { cn } from "@/lib/utils";
 import type { LyricWord } from "@/lib/lyrics";
 import { useMusicStore } from "@/store/music-store";
+import { useXiaoAiStore } from "@/store/xiaoai-store";
 
 /** 逐字高亮刷新节流：30fps 足够跟唱，别让 WebView 每帧重渲染 */
 const KARAOKE_FRAME_MS = 33;
@@ -49,14 +50,27 @@ export const KaraokeText = memo(function KaraokeText({
     const audio = document.querySelector("audio");
     let raf = 0;
     let last = 0;
+    let lastStoreTime = useMusicStore.getState().currentAudioTime;
+    let anchorPerf = performance.now();
 
     const tick = (now: number) => {
       raf = requestAnimationFrame(tick);
       if (now - last < KARAOKE_FRAME_MS) return;
       last = now;
 
-      const current =
-        audio?.currentTime ?? useMusicStore.getState().currentAudioTime;
+      const isCasting = useXiaoAiStore.getState().castEnabled;
+      let current: number;
+      if (isCasting) {
+        const storeTime = useMusicStore.getState().currentAudioTime;
+        if (Math.abs(storeTime - lastStoreTime) > 0.05) {
+          lastStoreTime = storeTime;
+          anchorPerf = now;
+        }
+        current = lastStoreTime + Math.max(0, (now - anchorPerf) / 1000);
+      } else {
+        current =
+          audio?.currentTime ?? useMusicStore.getState().currentAudioTime;
+      }
       const ms = (current - lineTime - lyricOffset) * 1000;
 
       let index = -1;

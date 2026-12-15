@@ -1,6 +1,13 @@
 "use client";
 
-import { ListVideo, Pause, Play, SkipBack, SkipForward } from "lucide-react";
+import {
+  Cast,
+  ListVideo,
+  Pause,
+  Play,
+  SkipBack,
+  SkipForward,
+} from "lucide-react";
 import { useDelayedLoading } from "@/hooks/useDelayedLoading";
 import { useMusicStore } from "@/store/music-store";
 import { useAppStore } from "@/store/app-store";
@@ -8,6 +15,9 @@ import { useShallow } from "zustand/react/shallow";
 import { useCoverColors } from "@/hooks/useCoverColors";
 import { cn } from "@/lib/utils";
 import { PlayerQueueDrawer } from "./PlayerQueueDrawer";
+import { XiaoAiCastDrawer } from "./XiaoAiCastDrawer";
+import { useXiaoAiStore } from "@/store/xiaoai-store";
+import { IS_NATIVE } from "@/lib/api/config";
 import { confirmDialog } from "./ui/confirm-dialog";
 import { MusicCover } from "./MusicCover";
 import { AudioOriginLabel } from "./AudioOriginLabel";
@@ -129,8 +139,10 @@ function LyricLineScroller({
     if (!content) return;
 
     const audio = document.querySelector("audio");
-    const current =
-      audio?.currentTime ?? useMusicStore.getState().currentAudioTime;
+    const isCasting = useXiaoAiStore.getState().castEnabled;
+    const current = isCasting
+      ? useMusicStore.getState().currentAudioTime
+      : (audio?.currentTime ?? useMusicStore.getState().currentAudioTime);
     const span = Math.max(0.5, effectiveEnd - line.time);
     const startScrollTime = line.time + lyricOffset + span * 0.15;
     const endScrollTime = line.time + lyricOffset + span * 0.85;
@@ -249,14 +261,14 @@ function LyricLineScroller({
 function bindGlobalDragListeners(
   isTouch: boolean,
   onMove: (clientX: number, clientY: number, e: Event) => void,
-  onEnd: () => void
+  onEnd: (e?: Event) => void
 ): () => void {
   if (isTouch) {
     const onTouchMove = (e: TouchEvent) => {
       if (e.touches[0]) onMove(e.touches[0].clientX, e.touches[0].clientY, e);
     };
     window.addEventListener("touchmove", onTouchMove, { passive: false });
-    window.addEventListener("touchend", onEnd);
+    window.addEventListener("touchend", onEnd, { passive: false });
     window.addEventListener("touchcancel", onEnd);
     return () => {
       window.removeEventListener("touchmove", onTouchMove);
@@ -551,6 +563,8 @@ export function MusicNowPlayingBar({
 
   // 播放条任意位置左右滑动进度
   const [isDragging, setIsDragging] = useState(false);
+  const [xiaoAiOpen, setXiaoAiOpen] = useState(false);
+  const xiaoAiCastEnabled = useXiaoAiStore((s) => s.castEnabled);
   const [dragTime, setDragTime] = useState(0);
   const dragTimeRef = useRef(0);
   const didSwipeRef = useRef(false);
@@ -603,8 +617,10 @@ export function MusicNowPlayingBar({
         setLyricLines(parsed);
         if (parsed.length > 0) {
           const audio = document.querySelector("audio");
-          const current =
-            audio?.currentTime ?? useMusicStore.getState().currentAudioTime;
+          const isCasting = useXiaoAiStore.getState().castEnabled;
+          const current = isCasting
+            ? useMusicStore.getState().currentAudioTime
+            : (audio?.currentTime ?? useMusicStore.getState().currentAudioTime);
           const idx = findActiveLyricIndex(parsed, current, lyricOffset);
           rafLyricIndexRef.current = idx;
           setRafLyricIndex(idx);
@@ -626,8 +642,10 @@ export function MusicNowPlayingBar({
 
     const audio = document.querySelector("audio");
     const syncIndex = () => {
-      const current =
-        audio?.currentTime ?? useMusicStore.getState().currentAudioTime;
+      const isCasting = useXiaoAiStore.getState().castEnabled;
+      const current = isCasting
+        ? useMusicStore.getState().currentAudioTime
+        : (audio?.currentTime ?? useMusicStore.getState().currentAudioTime);
       const next = findActiveLyricIndex(lyricLines, current, lyricOffset);
       if (next !== rafLyricIndexRef.current) {
         rafLyricIndexRef.current = next;
@@ -759,14 +777,61 @@ export function MusicNowPlayingBar({
       let moved = false;
       let dragging = false;
       let openedFullScreen = false;
+      let longPressed = false;
       let cleanup = () => {};
 
+      const startTargetEl = startTarget instanceof Element ? startTarget : null;
+      const allowLongPress =
+        IS_NATIVE &&
+        isTouch &&
+        !startTargetEl?.closest(
+          'button, a, input, [data-queue-drawer-zone], [data-xiaoai-cast-drawer], [data-testid="now-playing-progress-thumb"], [data-testid="now-playing-progress-slider"]'
+        );
+      let longPressTimer: ReturnType<typeof setTimeout> | null = allowLongPress
+        ? setTimeout(() => {
+            longPressTimer = null;
+            if (moved || dragging || openedFullScreen) return;
+            longPressed = true;
+            didSwipeRef.current = true;
+            tapHandledAtRef.current = Date.now();
+            const xiaoai = useXiaoAiStore.getState();
+            if (!xiaoai.auth?.serviceToken || !xiaoai.selectedDeviceId) {
+              toast(
+                !xiaoai.auth?.serviceToken
+                  ? "请先登录小米账号"
+                  : "请先选择要投放的小爱音箱"
+              );
+              setXiaoAiOpen(true);
+              return;
+            }
+            const nextCast = !xiaoai.castEnabled;
+            xiaoai.setCastEnabled(nextCast);
+            if (nextCast) {
+              const devName =
+                xiaoai.devices.find(
+                  (d) => d.deviceID === xiaoai.selectedDeviceId
+                )?.name ?? "小爱音箱";
+              toast.success(`已投放到 ${devName}`);
+            } else {
+              toast("已停止投放，恢复手机播放");
+            }
+          }, 580)
+        : null;
+
+      const cancelLongPress = () => {
+        if (longPressTimer !== null) {
+          clearTimeout(longPressTimer);
+          longPressTimer = null;
+        }
+      };
+
       const onMove = (clientX: number, clientY: number, e: Event) => {
-        if (openedFullScreen) return;
+        if (openedFullScreen || longPressed) return;
         const dx = clientX - startX;
         const dy = clientY - startY;
         if (!moved && Math.hypot(dx, dy) >= SWIPE_THRESHOLD_PX) {
           moved = true;
+          cancelLongPress();
         }
 
         if (!dragging) {
@@ -804,9 +869,15 @@ export function MusicNowPlayingBar({
         updateProgressByDelta(startX, startTime, clientX, barWidth);
       };
 
-      const onEnd = () => {
+      const onEnd = (endEvent?: Event) => {
+        cancelLongPress();
         if (isTouch) lastTouchTimeRef.current = Date.now();
         cleanup();
+        if (longPressed) {
+          if (endEvent?.cancelable) endEvent.preventDefault();
+          armSwipeClickSuppression();
+          return;
+        }
         if (dragging) {
           setIsDragging(false);
           seek(dragTimeRef.current);
@@ -815,26 +886,34 @@ export function MusicNowPlayingBar({
           return;
         }
         // 在 Android WebView 中，上滑后元素隐藏或边缘手势返回容易导致下一次轻点的 click 被吞；
-        // 触摸轻点直接在 touchend 响应，并屏蔽随后可能补发的 click 避免重复触发。
+        // 触摸轻点直接在 touchend 响应，并屏蔽随后可能补发的 click 避免重复触发或穿透到底层列表。
         if (
           isTouch &&
           !openedFullScreen &&
           !moved &&
-          Date.now() - startAt < 500
+          Date.now() - startAt < 580
         ) {
           const targetEl = startTarget instanceof Element ? startTarget : null;
           if (targetEl?.closest('[data-testid="now-playing-cover-toggle"]')) {
+            if (endEvent?.cancelable) endEvent.preventDefault();
             tapHandledAtRef.current = Date.now();
             handleCoverTap();
           } else if (
             !targetEl?.closest(
-              "button, a, input, [data-queue-drawer-zone], [data-now-playing-progress-thumb]"
+              'button, a, input, [data-queue-drawer-zone], [data-testid="now-playing-progress-thumb"], [data-testid="now-playing-progress-slider"]'
             )
           ) {
+            if (endEvent?.cancelable) endEvent.preventDefault();
             tapHandledAtRef.current = Date.now();
             if (isPlayingRef.current) {
               setControlsVisible((prev) => !prev);
             }
+          } else if (
+            targetEl?.closest(
+              '[data-testid="now-playing-progress-thumb"], [data-testid="now-playing-progress-slider"]'
+            )
+          ) {
+            if (endEvent?.cancelable) endEvent.preventDefault();
           }
         }
       };
@@ -925,13 +1004,33 @@ export function MusicNowPlayingBar({
   // 那会截断事件到 document 的原生冒泡，让 VAUL Drawer 的拖拽/滚动手势失效。
   const isFromQueueDrawer = (target: EventTarget | null) =>
     target instanceof Element &&
-    !!target.closest("[data-player-queue-drawer], [data-queue-drawer-zone]");
+    !!target.closest(
+      "[data-player-queue-drawer], [data-queue-drawer-zone], [data-xiaoai-cast-drawer]"
+    );
 
   return (
-    <div className="px-3 touch-none">
+    <div className="relative px-3 touch-none">
+      {/* 封堵胶囊底边外侧（含进度圆球下半截与底栏衔接缝隙）的点击挡板，防止点进度条下方穿透到底层列表 */}
+      <div
+        aria-hidden
+        data-testid="now-playing-bottom-guard"
+        onClick={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+        }}
+        onTouchStart={(e) => e.stopPropagation()}
+        onTouchEnd={(e) => {
+          e.stopPropagation();
+          if (e.cancelable) e.preventDefault();
+        }}
+        className="pointer-events-auto absolute inset-x-3 -bottom-4 h-4"
+      />
       <div
         ref={barRef}
         data-now-playing-bar=""
+        onContextMenu={(e) => {
+          if (IS_NATIVE) e.preventDefault();
+        }}
         onClickCapture={(e) => {
           if (didSwipeRef.current) {
             e.stopPropagation();
@@ -939,7 +1038,18 @@ export function MusicNowPlayingBar({
             clearSwipeFlag();
           }
         }}
-        onClick={() => {
+        onClick={(e) => {
+          if (!isFromQueueDrawer(e.target)) {
+            e.stopPropagation();
+          }
+          if (
+            e.target instanceof Element &&
+            e.target.closest(
+              '[data-testid="now-playing-progress-thumb"], [data-testid="now-playing-progress-slider"]'
+            )
+          ) {
+            return;
+          }
           if (Date.now() - tapHandledAtRef.current < 450) return;
           if (!isPlaying) return;
           setControlsVisible((prev) => !prev);
@@ -986,7 +1096,7 @@ export function MusicNowPlayingBar({
                 ? "暂停播放"
                 : "开始播放"
           }
-          className="relative z-10 shrink-0 p-2 -m-2 flex items-center justify-center focus:outline-none cursor-pointer"
+          className="relative z-30 shrink-0 p-2 -m-2 flex items-center justify-center focus:outline-none cursor-pointer"
         >
           <div
             className={cn(
@@ -1191,9 +1301,38 @@ export function MusicNowPlayingBar({
             DrawerPortal 虽挂到 body，但在 React 树里仍是本 div 的后代。 */}
         <div
           data-queue-drawer-zone=""
-          className="relative z-10 shrink-0"
+          className="relative z-10 shrink-0 flex items-center"
           onClick={(e) => e.stopPropagation()}
         >
+          {IS_NATIVE && (
+            <>
+              <button
+                type="button"
+                className={cn(
+                  "transition-all shrink-0 focus:outline-none p-1.5",
+                  xiaoAiCastEnabled
+                    ? "text-primary"
+                    : lightTint
+                      ? "text-foreground/60 hover:text-foreground"
+                      : tinted
+                        ? "text-white/70 hover:text-white"
+                        : "text-muted-foreground hover:text-foreground"
+                )}
+                aria-label="投放到小爱音箱"
+                onTouchStart={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setXiaoAiOpen(true);
+                }}
+              >
+                <Cast className="transition-all duration-300 h-4 w-4" />
+              </button>
+              <XiaoAiCastDrawer
+                open={xiaoAiOpen}
+                onOpenChange={setXiaoAiOpen}
+              />
+            </>
+          )}
           <PlayerQueueDrawer
             queue={queue}
             currentIndex={currentIndex}
@@ -1233,8 +1372,14 @@ export function MusicNowPlayingBar({
         <div
           aria-hidden
           data-testid="now-playing-progress-slider"
-          className="pointer-events-none absolute inset-x-6 -bottom-[0.5px] translate-y-1/2 z-20 flex items-center select-none"
+          onClick={(e) => {
+            e.stopPropagation();
+            e.preventDefault();
+          }}
+          className="pointer-events-auto absolute inset-x-6 -bottom-[0.5px] translate-y-1/2 z-20 flex items-center select-none"
         >
+          {/* 仅向下覆盖底边外侧缝隙，不向上侵占播放条内部点击区 */}
+          <div className="pointer-events-auto absolute inset-x-0 top-0 h-2.5" />
           <div
             ref={progressTrackRef}
             data-testid="now-playing-progress-track"
@@ -1303,7 +1448,8 @@ export function MusicNowPlayingBar({
                   beginThumbDrag(e.touches[0].clientX, true);
                 }}
                 onClick={(e) => {
-                  if (showControlsRef.current) e.stopPropagation();
+                  e.stopPropagation();
+                  e.preventDefault();
                 }}
                 className={cn(
                   "absolute left-0 top-1/2 flex h-8 w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center opacity-100 transition-[opacity,transform] duration-200 ease-out touch-none",

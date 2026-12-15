@@ -233,6 +233,115 @@ describe("useMediaSessionIntegration", () => {
     cleanup();
   });
 
+  it("delays empty artwork fallback while async coverUrl is pending, then sends resolved cover", async () => {
+    vi.useFakeTimers();
+    try {
+      useMusicStore.setState({
+        queue: [
+          {
+            id: "10",
+            name: "Async Cover Song",
+            artist: ["Artist"],
+            album: "Album",
+            pic_id: "123456",
+            url_id: "123456",
+            lyric_id: "123456",
+            source: "netease",
+          },
+        ],
+        currentIndex: 0,
+        hasUserGesture: true,
+      });
+
+      const audio = document.createElement("audio");
+      const audioRef = {
+        current: audio,
+      } as React.RefObject<HTMLAudioElement | null>;
+      const container = document.createElement("div");
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      function Harness({ cover }: { cover: string | null }) {
+        useMediaSessionIntegration(audioRef, cover);
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<Harness cover={null} />);
+        await Promise.resolve();
+      });
+
+      // 首帧不应立刻下发 artwork: []
+      expect(mediaSessionMocks.setMetadata).not.toHaveBeenCalled();
+
+      // 在等待窗口内封面返回，应直接发送真实封面且不发空封面
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+        root.render(<Harness cover="https://p1.music.126.net/cover.jpg" />);
+        await Promise.resolve();
+      });
+
+      expect(mediaSessionMocks.setMetadata).toHaveBeenCalledTimes(1);
+      expect(mediaSessionMocks.setMetadata).toHaveBeenCalledWith({
+        title: "Async Cover Song",
+        artist: "Artist",
+        album: "Album",
+        artwork: [{ src: "https://p1.music.126.net/cover.jpg" }],
+      });
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(mediaSessionMocks.setMetadata).toHaveBeenCalledTimes(1);
+
+      act(() => root.unmount());
+      container.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls back to empty artwork if pending coverUrl does not resolve in time", async () => {
+    vi.useFakeTimers();
+    try {
+      useMusicStore.setState({
+        queue: [
+          {
+            id: "11",
+            name: "Missing Cover Song",
+            artist: ["Artist"],
+            album: "Album",
+            pic_id: "123456",
+            url_id: "123456",
+            lyric_id: "123456",
+            source: "netease",
+          },
+        ],
+        currentIndex: 0,
+        hasUserGesture: true,
+      });
+
+      const cleanup = await renderHook(null);
+      expect(mediaSessionMocks.setMetadata).not.toHaveBeenCalled();
+
+      await act(async () => {
+        vi.advanceTimersByTime(650);
+        await Promise.resolve();
+      });
+
+      expect(mediaSessionMocks.setMetadata).toHaveBeenCalledWith({
+        title: "Missing Cover Song",
+        artist: "Artist",
+        album: "Album",
+        artwork: [],
+      });
+
+      cleanup();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   describe("通知栏自定义按钮", () => {
     const track = {
       id: "song-1",

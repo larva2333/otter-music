@@ -41,6 +41,7 @@ public class WebViewLoginPlugin extends Plugin {
     private PluginCall pendingCall;
 
     private String successKey;
+    private String pollUrl;
     private Set<String> cookieUrls = new LinkedHashSet<>();
 
     /**
@@ -66,6 +67,7 @@ public class WebViewLoginPlugin extends Plugin {
         String url = call.getString("url");
         JSArray cookieUrlsArg = call.getArray("cookieUrls");
         String successKeyArg = call.getString("successKey");
+        String pollUrlArg = call.getString("pollUrl");
         String customUa = call.getString("userAgent");
         if (url == null || url.isEmpty() || cookieUrlsArg == null
                 || successKeyArg == null || successKeyArg.isEmpty()) {
@@ -89,6 +91,7 @@ public class WebViewLoginPlugin extends Plugin {
             return;
         }
         successKey = successKeyArg;
+        pollUrl = (pollUrlArg != null && !pollUrlArg.isEmpty()) ? pollUrlArg : null;
 
         Activity activity = getActivity();
         if (activity == null || activity.isFinishing()) {
@@ -157,11 +160,19 @@ public class WebViewLoginPlugin extends Plugin {
             @Override
             public void run() {
                 if (pendingCall == null) return;
-                for (String cookieUrl : cookieUrls) {
-                    String cookies = CookieManager.getInstance().getCookie(cookieUrl);
-                    if (cookies != null && cookies.contains(successKey + "=")) {
+                if (pollUrl != null) {
+                    String cookies = CookieManager.getInstance().getCookie(pollUrl);
+                    if (hasValidCookieValue(cookies, successKey)) {
                         finishLogin(collectCookies());
                         return;
+                    }
+                } else {
+                    for (String cookieUrl : cookieUrls) {
+                        String cookies = CookieManager.getInstance().getCookie(cookieUrl);
+                        if (hasValidCookieValue(cookies, successKey)) {
+                            finishLogin(collectCookies());
+                            return;
+                        }
                     }
                 }
                 mainHandler.postDelayed(this, POLL_INTERVAL_MS);
@@ -175,6 +186,21 @@ public class WebViewLoginPlugin extends Plugin {
             mainHandler.removeCallbacks(pollRunnable);
             pollRunnable = null;
         }
+    }
+
+    private static boolean hasValidCookieValue(String cookies, String key) {
+        if (cookies == null || cookies.isEmpty()) return false;
+        for (String part : cookies.split(";")) {
+            String trimmed = part.trim();
+            int eq = trimmed.indexOf('=');
+            if (eq <= 0) continue;
+            String name = trimmed.substring(0, eq).trim();
+            String val = trimmed.substring(eq + 1).trim();
+            if (key.equals(name) && !val.isEmpty() && !"EXPIRED".equalsIgnoreCase(val)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String collectCookies() {

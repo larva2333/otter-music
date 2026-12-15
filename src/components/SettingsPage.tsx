@@ -44,6 +44,7 @@ import { LyricStyleSetting } from "./settings/LyricStyleSetting";
 import { CarLyricSetting } from "./settings/CarLyricSetting";
 import { DesktopLyricSetting } from "./settings/DesktopLyricSetting";
 import { FontSizeSetting } from "./settings/FontSizeSetting";
+import { XiaoAiSetting } from "./settings/XiaoAiSetting";
 import { useState, useRef } from "react";
 import { IS_NATIVE } from "@/lib/api/config";
 import { usePagerSwipe } from "@/hooks/use-pager-swipe";
@@ -237,6 +238,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
             />
           )}
           <DownloadSetting />
+          <XiaoAiSetting />
         </SettingsSection>
 
         <SettingsSection title="界面设置">

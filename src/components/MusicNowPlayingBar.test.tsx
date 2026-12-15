@@ -405,7 +405,7 @@ describe("MusicNowPlayingBar", () => {
 
     expect(slider.className).toContain("-bottom-[0.5px]");
     expect(slider.className).toContain("translate-y-1/2");
-    expect(slider.className).toContain("pointer-events-none");
+    expect(slider.className).toContain("pointer-events-auto");
     expect(thumb.className).toContain("opacity-100");
     expect(thumb.className).toContain("pointer-events-none");
     // 红调封面派生出的高亮珊瑚色（而非固定亮金色）
@@ -441,7 +441,7 @@ describe("MusicNowPlayingBar", () => {
     expect(slider.className).toContain("inset-x-6");
     expect(slider.className).toContain("-bottom-[0.5px]");
     expect(slider.className).toContain("translate-y-1/2");
-    expect(slider.className).toContain("pointer-events-none");
+    expect(slider.className).toContain("pointer-events-auto");
     expect(thumb.className).toContain("opacity-100");
     expect(playBtn.querySelector("svg circle")).toBeNull();
     expect(playBtn.className).toContain("player-play-btn-light");
@@ -503,7 +503,7 @@ describe("MusicNowPlayingBar", () => {
     expect(track.className).toContain("h-[2px]");
     expect(thumb.className).toContain("opacity-100");
     expect(thumb.className).toContain("pointer-events-auto");
-    expect(slider.className).toContain("pointer-events-none");
+    expect(slider.className).toContain("pointer-events-auto");
 
     act(() => {
       slider.dispatchEvent(
@@ -1008,5 +1008,68 @@ describe("MusicNowPlayingBar", () => {
     } finally {
       useAppStore.setState({ nowPlayingCoverAction: prevAction });
     }
+  });
+
+  it("单击播放条进度条不触发控制区切换，也不向外部冒泡", () => {
+    useMusicStore.setState({ isPlaying: true });
+    renderBar();
+
+    const slider = document.querySelector<HTMLElement>(
+      '[data-testid="now-playing-progress-slider"]'
+    )!;
+    const controls = document.querySelector<HTMLElement>(
+      '[data-testid="now-playing-controls"]'
+    )!;
+
+    expect(slider.className).toContain("pointer-events-auto");
+    expect(controls.className).toContain("pointer-events-none");
+
+    act(() => {
+      slider.click();
+    });
+
+    expect(controls.className).toContain("pointer-events-none");
+  });
+
+  it("触摸展开控制按钮后 450ms 内立即点击暂停按钮，不被父级吞掉且立刻触发暂停", () => {
+    const togglePlaySpy = vi.fn();
+    useMusicStore.setState({ isPlaying: true, togglePlay: togglePlaySpy });
+    renderBar();
+
+    const barEl = document.querySelector<HTMLElement>(
+      "[data-now-playing-bar]"
+    )!;
+    const infoEl = document.querySelector<HTMLElement>(
+      '[data-testid="now-playing-info"]'
+    )!;
+    const controls = document.querySelector<HTMLElement>(
+      '[data-testid="now-playing-controls"]'
+    )!;
+
+    act(() => {
+      infoEl.dispatchEvent(
+        new TouchEvent("touchstart", {
+          bubbles: true,
+          touches: [{ clientX: 150, clientY: 600 } as Touch],
+        })
+      );
+      window.dispatchEvent(
+        new TouchEvent("touchend", {
+          bubbles: true,
+          changedTouches: [{ clientX: 150, clientY: 600 } as Touch],
+        })
+      );
+    });
+
+    expect(controls.className).not.toContain("pointer-events-none");
+
+    const pauseBtn = barEl.querySelector<HTMLButtonElement>(
+      'button[aria-label="暂停"]'
+    )!;
+    act(() => {
+      pauseBtn.click();
+    });
+
+    expect(togglePlaySpy).toHaveBeenCalledTimes(1);
   });
 });

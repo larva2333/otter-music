@@ -304,6 +304,12 @@ export function RootLayout() {
     setLastTabPath(activeTabPath);
   }
   useEffect(() => {
+    if (location.pathname === "/") {
+      navigate(HOME_PATH, { replace: true });
+    }
+  }, [location.pathname, navigate]);
+
+  useEffect(() => {
     if (activeTabPath && outlet) {
       tabPagesRef.current.set(activeTabPath, outlet);
     }
@@ -1192,7 +1198,7 @@ export function RootLayout() {
                     data-page-active={active ? "true" : "false"}
                     aria-hidden={!active || undefined}
                     className={cn(
-                      "h-full w-full [contain:layout_style_paint]",
+                      "h-full w-full [contain:layout_style]",
                       !active && "hidden",
                       active && pageAnimClass
                     )}

@@ -715,4 +715,19 @@ describe("RootLayout", () => {
       }
     });
   });
+
+  it("redirects root path / to /search on cold start and keeps search slot visible", async () => {
+    const { router } = renderLayout(["/"]);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(router.state.location.pathname).toBe("/search");
+    const searchSlot = container?.querySelector<HTMLElement>(
+      '[data-page-route="/search"]'
+    );
+    expect(searchSlot).not.toBeNull();
+    expect(searchSlot?.dataset.pageActive).toBe("true");
+    expect(searchSlot?.classList.contains("hidden")).toBe(false);
+    expect(searchSlot?.className).not.toContain("contain:layout_style_paint");
+  });
 });

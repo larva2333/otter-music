@@ -41,6 +41,7 @@ import {
   FileText,
   Maximize2,
   MessageCircleMore,
+  Cast,
 } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { useMounted } from "@/hooks/use-mounted";
@@ -73,6 +74,9 @@ import { useIsDarkTheme } from "@/hooks/useIsDarkTheme";
 import { t2s, t2sArtists } from "@/lib/utils/t2s";
 import { LandscapePlayer } from "@/components/LandscapePlayer";
 import { beginArmCut, notifyArmReady } from "@/lib/vinyl-arm";
+import { XiaoAiCastDrawer } from "@/components/XiaoAiCastDrawer";
+import { useXiaoAiStore } from "@/store/xiaoai-store";
+import { IS_NATIVE } from "@/lib/api/config";
 
 /**
  * 播放页展开/收起动画时长，必须与容器上的 `duration-[420ms]` 保持一致。
@@ -286,6 +290,8 @@ export function FullScreenPlayer({
   onClose,
 }: FullScreenPlayerProps) {
   const isMounted = useMounted();
+  const [xiaoAiOpen, setXiaoAiOpen] = useState(false);
+  const xiaoAiCastEnabled = useXiaoAiStore((s) => s.castEnabled);
   /** 横屏沉浸模式：手动进入后锁定横屏，由独立的 LandscapePlayer 渲染 */
   const {
     isLandscapeMode,
@@ -1208,6 +1214,26 @@ export function FullScreenPlayer({
             >
               <MessageCircleMore className="h-6 w-6" />
             </Button>
+            {IS_NATIVE && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className={cn(
+                  "h-10 w-10 touch-manipulation hover:bg-white/10 hover:text-white",
+                  xiaoAiCastEnabled ? "text-primary" : "text-white/70"
+                )}
+                aria-label="投放到小爱音箱"
+                title="投放到小爱音箱"
+                onTouchStart={(e) => e.stopPropagation()}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setXiaoAiOpen(true);
+                }}
+              >
+                <Cast className="h-5 w-5" />
+              </Button>
+            )}
             {currentTrack && (
               <>
                 <MusicTrackMobileMenu
@@ -1339,6 +1365,9 @@ export function FullScreenPlayer({
         open={qualityDrawerOpen}
         onOpenChange={setQualityDrawerOpen}
       />
+      {IS_NATIVE && (
+        <XiaoAiCastDrawer open={xiaoAiOpen} onOpenChange={setXiaoAiOpen} />
+      )}
     </div>,
     document.body
   );

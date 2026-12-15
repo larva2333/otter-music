@@ -25,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { useMusicStore, type LyricAlign } from "@/store/music-store";
+import { useXiaoAiStore } from "@/store/xiaoai-store";
 import { useShallow } from "zustand/react/shallow";
 import { useScrimSystemBars } from "@/hooks/useScrimSystemBars";
 import { onPageScrollToTop } from "@/lib/scroll-to-top";
@@ -223,9 +224,10 @@ export function LyricsPanel({
    * 每句开头最多晚 1 秒才切到该行，逐字高亮也就跟着慢半拍。
    * 这里单独读 audio 的即时时间，10fps 足够跟上唱词，又不会让整页每帧重渲染。
    */
+  const castEnabled = useXiaoAiStore((s) => s.castEnabled);
   const [fastTime, setFastTime] = useState(currentTime);
   useEffect(() => {
-    if (!active || !visible) return;
+    if (!active || !visible || castEnabled) return;
     const audio = document.querySelector("audio");
     if (!audio) return;
 
@@ -237,9 +239,9 @@ export function LyricsPanel({
       setFastTime(audio.currentTime);
     }, 100);
     return () => window.clearInterval(timer);
-  }, [active, visible]);
+  }, [active, visible, castEnabled]);
 
-  const effectiveTime = active ? fastTime : currentTime;
+  const effectiveTime = active && !castEnabled ? fastTime : currentTime;
 
   const activeIndex =
     lyrics.length > 0

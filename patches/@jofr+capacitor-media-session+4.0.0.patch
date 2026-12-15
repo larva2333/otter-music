@@ -20,10 +20,10 @@ index e273185..b430341 100644
 +    }
  }
 diff --git a/node_modules/@jofr/capacitor-media-session/android/src/main/java/io/github/jofr/capacitor/mediasessionplugin/MediaSessionPlugin.java b/node_modules/@jofr/capacitor-media-session/android/src/main/java/io/github/jofr/capacitor/mediasessionplugin/MediaSessionPlugin.java
-index 6f54b7f..0d9d1a5 100644
+index 6f54b7f..05005dc 100644
 --- a/node_modules/@jofr/capacitor-media-session/android/src/main/java/io/github/jofr/capacitor/mediasessionplugin/MediaSessionPlugin.java
 +++ b/node_modules/@jofr/capacitor-media-session/android/src/main/java/io/github/jofr/capacitor/mediasessionplugin/MediaSessionPlugin.java
-@@ -1,12 +1,16 @@
+@@ -1,15 +1,20 @@
  package io.github.jofr.capacitor.mediasessionplugin;
  
 +import android.app.Activity;
@@ -40,16 +40,22 @@ index 6f54b7f..0d9d1a5 100644
  import android.support.v4.media.session.PlaybackStateCompat;
  import android.util.Base64;
  import android.util.Log;
-@@ -23,28 +27,41 @@ import com.getcapacitor.annotation.CapacitorPlugin;
++import android.util.LruCache;
+ 
+ import androidx.core.content.ContextCompat;
+ 
+@@ -23,28 +28,53 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  import org.json.JSONException;
  import org.json.JSONObject;
  
--import java.io.IOException;
++import java.io.ByteArrayOutputStream;
+ import java.io.IOException;
  import java.io.InputStream;
  import java.net.HttpURLConnection;
  import java.net.URL;
  import java.util.HashMap;
  import java.util.List;
++import java.util.Locale;
  import java.util.Map;
 +import java.util.concurrent.ExecutorService;
 +import java.util.concurrent.Executors;
@@ -60,6 +66,12 @@ index 6f54b7f..0d9d1a5 100644
  
 +    /** 点通知栏打开「正在播放」界面用的深链，需与前端 RootLayout 里的判断保持一致。 */
 +    private static final String OPEN_PLAYER_URL = "ottermusic://player";
++    /** 通知栏与媒体卡片封面最大边长，避免超大原图触发 Binder 事务超限被系统丢弃 */
++    private static final int MAX_ARTWORK_DIMENSION = 512;
++    private static final int MAX_ARTWORK_BYTES = 10 * 1024 * 1024;
++    private static final int MAX_REDIRECTS = 5;
++    private static final int ARTWORK_CONNECT_TIMEOUT_MS = 4000;
++    private static final int ARTWORK_READ_TIMEOUT_MS = 6000;
 +
      private boolean startServiceOnlyDuringPlayback = true;
  
@@ -68,10 +80,13 @@ index 6f54b7f..0d9d1a5 100644
      private String album = "";
      private Bitmap artwork = null;
 +    private String artworkUrl = null;
++    private String downloadingUrl = null;
 +    private long metadataSeq = 0L;
 +    private final Object metadataLock = new Object();
 +    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 +    private final ExecutorService artworkExecutor = Executors.newCachedThreadPool();
++    /** 最近解码的封面缓存（按 URL 索引），避免来回切歌反复走网络下载 */
++    private final LruCache<String, Bitmap> artworkCache = new LruCache<>(16);
 +    /** 车载歌词（覆写 AVRCP 的 TITLE 字段）；服务未就绪时先缓存 */
 +    private String carLyric = null;
      private String playbackState = "none";
@@ -83,7 +98,7 @@ index 6f54b7f..0d9d1a5 100644
      private final Map<String, PluginCall> actionHandlers = new HashMap<>();
  
      private MediaSessionService service = null;
-@@ -54,8 +71,9 @@ public class MediaSessionPlugin extends Plugin {
+@@ -54,8 +84,9 @@ public class MediaSessionPlugin extends Plugin {
          public void onServiceConnected(ComponentName componentName, IBinder iBinder) {
              MediaSessionService.LocalBinder binder = (MediaSessionService.LocalBinder) iBinder;
              service = binder.getService();
@@ -95,7 +110,7 @@ index 6f54b7f..0d9d1a5 100644
              updateServiceMetadata();
              updateServicePlaybackState();
              updateServicePositionState();
-@@ -64,9 +82,41 @@ public class MediaSessionPlugin extends Plugin {
+@@ -64,9 +95,41 @@ public class MediaSessionPlugin extends Plugin {
          @Override
          public void onServiceDisconnected(ComponentName componentName) {
              Log.d(TAG, "Disconnected from MediaSessionService");
@@ -137,7 +152,7 @@ index 6f54b7f..0d9d1a5 100644
      @Override
      public void load() {
          super.load();
-@@ -82,62 +132,145 @@ public class MediaSessionPlugin extends Plugin {
+@@ -82,62 +145,283 @@ public class MediaSessionPlugin extends Plugin {
      }
  
      public void startMediaService() {
@@ -174,8 +189,16 @@ index 6f54b7f..0d9d1a5 100644
 -        final boolean blobUrl = url.startsWith("blob:");
 -        if (blobUrl) {
 -            Log.i(TAG, "Converting Blob URLs to Bitmap for media artwork is not yet supported");
--        }
--
++    private Bitmap decodeSampledBitmap(byte[] data, int maxDimension) {
++        if (data == null || data.length == 0) return null;
++
++        BitmapFactory.Options bounds = new BitmapFactory.Options();
++        bounds.inJustDecodeBounds = true;
++        BitmapFactory.decodeByteArray(data, 0, data.length, bounds);
++        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
++            return null;
+         }
+ 
 -        final boolean httpUrl = url.startsWith("http");
 -        if (httpUrl) {
 -            HttpURLConnection connection = (HttpURLConnection) (new URL(url)).openConnection();
@@ -183,8 +206,34 @@ index 6f54b7f..0d9d1a5 100644
 -            connection.connect();
 -            InputStream inputStream = connection.getInputStream();
 -            return BitmapFactory.decodeStream(inputStream);
--        }
--
++        int inSampleSize = 1;
++        while ((bounds.outWidth / inSampleSize) > maxDimension * 2
++                || (bounds.outHeight / inSampleSize) > maxDimension * 2) {
++            inSampleSize *= 2;
+         }
+ 
++        BitmapFactory.Options opts = new BitmapFactory.Options();
++        opts.inSampleSize = inSampleSize;
++        Bitmap decoded = BitmapFactory.decodeByteArray(data, 0, data.length, opts);
++        if (decoded == null) return null;
++
++        int width = decoded.getWidth();
++        int height = decoded.getHeight();
++        int longest = Math.max(width, height);
++        if (longest <= maxDimension) {
++            return decoded;
++        }
++
++        float scale = (float) maxDimension / (float) longest;
++        int targetW = Math.max(1, Math.round(width * scale));
++        int targetH = Math.max(1, Math.round(height * scale));
++        Bitmap scaled = Bitmap.createScaledBitmap(decoded, targetW, targetH, true);
++        if (scaled != decoded) {
++            decoded.recycle();
++        }
++        return scaled;
++    }
++
 +    private Bitmap decodeDataUrlBitmap(String url) {
          int base64Index = url.indexOf(";base64,");
 -        if (base64Index != -1) {
@@ -192,41 +241,106 @@ index 6f54b7f..0d9d1a5 100644
 +        try {
              String base64Data = url.substring(base64Index + 8);
              byte[] decoded = Base64.decode(base64Data, Base64.DEFAULT);
-             return BitmapFactory.decodeByteArray(decoded, 0, decoded.length);
+-            return BitmapFactory.decodeByteArray(decoded, 0, decoded.length);
++            return decodeSampledBitmap(decoded, MAX_ARTWORK_DIMENSION);
 +        } catch (Exception e) {
 +            Log.w(TAG, "Failed to decode inline artwork", e);
 +            return null;
++        }
++    }
++
++    private String resolveArtworkReferer(String url) {
++        String lower = url.toLowerCase(Locale.ROOT);
++        if (lower.contains("hdslb.com")) return "https://www.bilibili.com/";
++        if (lower.contains("gtimg.cn") || lower.contains("y.qq.com")) return "https://y.qq.com/";
++        if (lower.contains("126.net") || lower.contains("163.com")) return "https://music.163.com/";
++        if (lower.contains("kuwo.cn")) return "https://www.kuwo.cn/";
++        return null;
++    }
++
++    private byte[] fetchArtworkBytes(String url) throws IOException {
++        String currentUrl = url;
++        for (int redirect = 0; redirect <= MAX_REDIRECTS; redirect++) {
++            HttpURLConnection connection = null;
++            try {
++                URL parsed = new URL(currentUrl);
++                connection = (HttpURLConnection) parsed.openConnection();
++                // 手动处理跳转，兼容 http <-> https 跨协议重定向
++                connection.setInstanceFollowRedirects(false);
++                connection.setConnectTimeout(ARTWORK_CONNECT_TIMEOUT_MS);
++                connection.setReadTimeout(ARTWORK_READ_TIMEOUT_MS);
++                connection.setDoInput(true);
++                connection.setRequestProperty(
++                        "User-Agent",
++                        "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
++                );
++                connection.setRequestProperty("Accept", "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8");
++                String referer = resolveArtworkReferer(currentUrl);
++                if (referer != null) {
++                    connection.setRequestProperty("Referer", referer);
++                }
++                connection.connect();
++
++                int code = connection.getResponseCode();
++                if (code == HttpURLConnection.HTTP_MOVED_PERM
++                        || code == HttpURLConnection.HTTP_MOVED_TEMP
++                        || code == HttpURLConnection.HTTP_SEE_OTHER
++                        || code == 307
++                        || code == 308) {
++                    String location = connection.getHeaderField("Location");
++                    if (location == null || location.trim().isEmpty()) {
++                        return null;
++                    }
++                    currentUrl = new URL(parsed, location.trim()).toString();
++                    continue;
++                }
++                if (code >= 400) {
++                    Log.w(TAG, "Artwork HTTP " + code + " for " + currentUrl);
++                    return null;
++                }
++
++                try (InputStream inputStream = connection.getInputStream();
++                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
++                    byte[] buf = new byte[8192];
++                    int total = 0;
++                    int read;
++                    while ((read = inputStream.read(buf)) != -1) {
++                        total += read;
++                        if (total > MAX_ARTWORK_BYTES) {
++                            Log.w(TAG, "Artwork exceeds max bytes for " + currentUrl);
++                            return null;
++                        }
++                        out.write(buf, 0, read);
++                    }
++                    return out.toByteArray();
++                }
++            } finally {
++                if (connection != null) {
++                    connection.disconnect();
++                }
++            }
          }
++        Log.w(TAG, "Too many redirects downloading artwork: " + url);
++        return null;
 +    }
  
--        return null;
 +    private Bitmap downloadHttpBitmap(String url) {
-+        HttpURLConnection connection = null;
-+        try {
-+            connection = (HttpURLConnection) (new URL(url)).openConnection();
-+            connection.setInstanceFollowRedirects(true);
-+            connection.setConnectTimeout(5000);
-+            connection.setReadTimeout(8000);
-+            connection.setDoInput(true);
-+            connection.setRequestProperty(
-+                    "User-Agent",
-+                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36"
-+            );
-+            connection.connect();
-+            if (connection.getResponseCode() >= 400) {
-+                return null;
-+            }
-+            try (InputStream inputStream = connection.getInputStream()) {
-+                return BitmapFactory.decodeStream(inputStream);
-+            }
-+        } catch (Exception e) {
-+            Log.w(TAG, "Failed to download artwork: " + url, e);
-+            return null;
-+        } finally {
-+            if (connection != null) {
-+                connection.disconnect();
++        for (int attempt = 0; attempt < 2; attempt++) {
++            try {
++                byte[] bytes = fetchArtworkBytes(url);
++                if (bytes != null) {
++                    Bitmap bitmap = decodeSampledBitmap(bytes, MAX_ARTWORK_DIMENSION);
++                    if (bitmap != null) {
++                        return bitmap;
++                    }
++                    Log.w(TAG, "Failed to decode artwork bytes (" + bytes.length + "B): " + url);
++                    return null;
++                }
++            } catch (Exception e) {
++                Log.w(TAG, "Failed to download artwork (attempt " + (attempt + 1) + "): " + url, e);
 +            }
 +        }
+         return null;
      }
  
      @PluginMethod
@@ -260,40 +374,71 @@ index 6f54b7f..0d9d1a5 100644
 +
 +        final long seq;
 +        final String downloadUrl;
++        final boolean shouldUpdateNow;
 +        synchronized (metadataLock) {
 +            title = nextTitle;
 +            artist = nextArtist;
 +            album = nextAlbum;
-+            seq = ++metadataSeq;
 +
 +            if (nextSrc == null) {
++                seq = ++metadataSeq;
 +                artworkUrl = null;
++                downloadingUrl = null;
 +                artwork = null;
 +                downloadUrl = null;
++                shouldUpdateNow = true;
 +            } else if (nextSrc.startsWith("data:")) {
++                seq = ++metadataSeq;
++                downloadingUrl = null;
 +                if (!nextSrc.equals(artworkUrl) || artwork == null) {
 +                    artworkUrl = nextSrc;
 +                    artwork = decodeDataUrlBitmap(nextSrc);
 +                }
 +                downloadUrl = null;
++                shouldUpdateNow = true;
 +            } else if (nextSrc.startsWith("http")) {
 +                if (nextSrc.equals(artworkUrl) && artwork != null) {
++                    seq = ++metadataSeq;
++                    downloadingUrl = null;
 +                    downloadUrl = null;
++                    shouldUpdateNow = true;
 +                } else {
-+                    // 切到新图床链接时先清空旧封面，避免通知栏/灵动岛残留上一首歌的图
-+                    artworkUrl = nextSrc;
-+                    artwork = null;
-+                    downloadUrl = nextSrc;
++                    final Bitmap cached = artworkCache.get(nextSrc);
++                    if (cached != null && !cached.isRecycled()) {
++                        seq = ++metadataSeq;
++                        artworkUrl = nextSrc;
++                        downloadingUrl = null;
++                        artwork = cached;
++                        downloadUrl = null;
++                        shouldUpdateNow = true;
++                    } else if (nextSrc.equals(artworkUrl) && nextSrc.equals(downloadingUrl)) {
++                        // 同一封面已在下载中：不要打断在途请求，也不要用应用图标覆盖
++                        seq = metadataSeq;
++                        downloadUrl = null;
++                        shouldUpdateNow = false;
++                    } else {
++                        // 不在异步下载前先把应用图标推给系统，避免灵动岛/媒体卡片首帧锁定应用图标
++                        seq = ++metadataSeq;
++                        artworkUrl = nextSrc;
++                        downloadingUrl = nextSrc;
++                        downloadUrl = nextSrc;
++                        shouldUpdateNow = false;
++                    }
 +                }
 +            } else {
 +                if (nextSrc.startsWith("blob:")) {
 +                    Log.i(TAG, "Converting Blob URLs to Bitmap for media artwork is not yet supported");
 +                }
++                seq = ++metadataSeq;
 +                artworkUrl = null;
++                downloadingUrl = null;
 +                artwork = null;
 +                downloadUrl = null;
++                shouldUpdateNow = true;
++            }
++            if (shouldUpdateNow) {
++                updateServiceMetadata();
              }
-+            updateServiceMetadata();
          }
  
 -        if (service != null) { updateServiceMetadata(); };
@@ -307,6 +452,10 @@ index 6f54b7f..0d9d1a5 100644
 +                        if (seq != metadataSeq || !downloadUrl.equals(artworkUrl)) {
 +                            return;
 +                        }
++                        downloadingUrl = null;
++                        if (downloaded != null) {
++                            artworkCache.put(downloadUrl, downloaded);
++                        }
 +                        artwork = downloaded;
 +                        updateServiceMetadata();
 +                    }
@@ -316,7 +465,7 @@ index 6f54b7f..0d9d1a5 100644
      }
  
      private void updateServicePlaybackState() {
-@@ -187,10 +320,78 @@ public class MediaSessionPlugin extends Plugin {
+@@ -187,10 +471,78 @@ public class MediaSessionPlugin extends Plugin {
          call.resolve();
      }
  
@@ -397,7 +546,7 @@ index 6f54b7f..0d9d1a5 100644
          if (service != null) { service.updatePossibleActions(); };
      }
 diff --git a/node_modules/@jofr/capacitor-media-session/android/src/main/java/io/github/jofr/capacitor/mediasessionplugin/MediaSessionService.java b/node_modules/@jofr/capacitor-media-session/android/src/main/java/io/github/jofr/capacitor/mediasessionplugin/MediaSessionService.java
-index cb0417f..c63c323 100644
+index cb0417f..e16b481 100644
 --- a/node_modules/@jofr/capacitor-media-session/android/src/main/java/io/github/jofr/capacitor/mediasessionplugin/MediaSessionService.java
 +++ b/node_modules/@jofr/capacitor-media-session/android/src/main/java/io/github/jofr/capacitor/mediasessionplugin/MediaSessionService.java
 @@ -8,6 +8,8 @@ import android.app.Service;
@@ -523,18 +672,22 @@ index cb0417f..c63c323 100644
          mediaSession.setActive(true);
  
          playbackStateBuilder = new PlaybackStateCompat.Builder()
-@@ -92,7 +160,9 @@ public class MediaSessionService extends Service {
+@@ -91,8 +159,13 @@ public class MediaSessionService extends Service {
+                 .setState(PlaybackStateCompat.STATE_PAUSED, position, playbackSpeed);
          mediaSession.setPlaybackState(playbackStateBuilder.build());
  
++        final Bitmap initialArt = getDefaultArtwork();
          mediaMetadataBuilder = new MediaMetadataCompat.Builder()
 -                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, duration);
 +                .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, duration)
 +                // 冷启动还没歌时，媒体卡片也先显示应用图标
-+                .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, getDefaultArtwork());
++                .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, initialArt)
++                .putBitmap(MediaMetadataCompat.METADATA_KEY_ART, initialArt)
++                .putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, initialArt);
          mediaSession.setMetadata(mediaMetadataBuilder.build());
  
          notificationManager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-@@ -104,8 +174,11 @@ public class MediaSessionService extends Service {
+@@ -104,8 +177,11 @@ public class MediaSessionService extends Service {
          notificationStyle = new MediaStyle().setMediaSession(mediaSession.getSessionToken());
          notificationBuilder = new NotificationCompat.Builder(this, "playback")
                  .setStyle(notificationStyle)
@@ -548,7 +701,7 @@ index cb0417f..c63c323 100644
                  .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
  
          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-@@ -144,19 +217,100 @@ public class MediaSessionService extends Service {
+@@ -144,19 +220,100 @@ public class MediaSessionService extends Service {
          playbackStateActions.put("nexttrack", PlaybackStateCompat.ACTION_SKIP_TO_NEXT);
          playbackStateActions.put("seekto", PlaybackStateCompat.ACTION_SEEK_TO);
          playbackStateActions.put("stop", PlaybackStateCompat.ACTION_STOP);
@@ -649,7 +802,7 @@ index cb0417f..c63c323 100644
      public void setPlaybackState(int playbackState) {
          if (this.playbackState != playbackState) {
              this.playbackState = playbackState;
-@@ -173,6 +327,60 @@ public class MediaSessionService extends Service {
+@@ -173,6 +330,60 @@ public class MediaSessionService extends Service {
          }
      }
  
@@ -710,10 +863,20 @@ index cb0417f..c63c323 100644
      public void setArtist(String artist) {
          if (!this.artist.equals(artist)) {
              this.artist = artist;
-@@ -195,6 +403,46 @@ public class MediaSessionService extends Service {
-         notificationUpdate = true;
+@@ -190,9 +401,51 @@ public class MediaSessionService extends Service {
      }
  
+     public void setArtwork(Bitmap artwork) {
+-        this.artwork = artwork;
+-        mediaMetadataUpdate = true;
+-        notificationUpdate = true;
++        if (this.artwork != artwork) {
++            this.artwork = artwork;
++            mediaMetadataUpdate = true;
++            notificationUpdate = true;
++        }
++    }
++
 +    /**
 +     * 通知小图标。Android 13+ 会把 smallIcon 同时用在两处：状态栏，
 +     * 以及媒体卡片封面右下角的 app 角标。原来用喇叭图标，角标里就挂着个音量符号，
@@ -752,12 +915,10 @@ index cb0417f..c63c323 100644
 +    /** 通知栏大图 / 媒体卡片封面：有封面用封面，没有就用应用图标 */
 +    private Bitmap resolveArtwork() {
 +        return artwork != null ? artwork : getDefaultArtwork();
-+    }
-+
+     }
+ 
      public void setDuration(long duration) {
-         if (this.duration != duration) {
-             this.duration = duration;
-@@ -219,18 +467,28 @@ public class MediaSessionService extends Service {
+@@ -219,18 +472,28 @@ public class MediaSessionService extends Service {
  
      @SuppressLint("RestrictedApi")
      public void update() {
@@ -788,7 +949,7 @@ index cb0417f..c63c323 100644
                      if (actionName.equals("play") && playbackState != PlaybackStateCompat.STATE_PAUSED) {
                          continue;
                      }
-@@ -238,13 +496,30 @@ public class MediaSessionService extends Service {
+@@ -238,13 +501,30 @@ public class MediaSessionService extends Service {
                          continue;
                      }
  
@@ -821,7 +982,7 @@ index cb0417f..c63c323 100644
                              activeCompactViewActionIndices[compactNotificationActionIndicesIndex] = notificationActionIndex;
                              compactNotificationActionIndicesIndex++;
                          }
-@@ -253,8 +528,10 @@ public class MediaSessionService extends Service {
+@@ -253,8 +533,10 @@ public class MediaSessionService extends Service {
                  }
              }
  
@@ -834,7 +995,7 @@ index cb0417f..c63c323 100644
              }
              if (notificationStyle != null) {
                if (compactNotificationActionIndicesIndex > 0) {
-@@ -276,11 +553,31 @@ public class MediaSessionService extends Service {
+@@ -276,11 +558,34 @@ public class MediaSessionService extends Service {
          }
  
          if (mediaMetadataUpdate && mediaMetadataBuilder != null) {
@@ -853,6 +1014,7 @@ index cb0417f..c63c323 100644
 +             * TITLE/ARTIST 作为 legacy 通道兜底。
 +             * 因此 TITLE 放歌词、DISPLAY_TITLE 放歌名，两边互不干扰。
 +             */
++            final Bitmap resolvedArt = resolveArtwork();
              mediaMetadataBuilder
 -                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
 +                    // 车机（AVRCP）读这里：开启车载歌词时换成当前歌词行
@@ -864,11 +1026,13 @@ index cb0417f..c63c323 100644
                      .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
                      .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, album)
 -                    .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, artwork)
-+                    .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, resolveArtwork())
++                    .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, resolvedArt)
++                    .putBitmap(MediaMetadataCompat.METADATA_KEY_ART, resolvedArt)
++                    .putBitmap(MediaMetadataCompat.METADATA_KEY_DISPLAY_ICON, resolvedArt)
                      .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, duration);
              mediaSession.setMetadata(mediaMetadataBuilder.build());
              mediaMetadataUpdate = false;
-@@ -289,9 +586,11 @@ public class MediaSessionService extends Service {
+@@ -289,9 +594,11 @@ public class MediaSessionService extends Service {
          if (notificationUpdate && notificationBuilder != null) {
              notificationBuilder
                      .setContentTitle(title)

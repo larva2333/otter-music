@@ -1,0 +1,475 @@
+import { logger } from "@/lib/logger";
+import { XiaoAi, isXiaoAiSupported } from "@/plugins/xiaoai";
+import {
+  useXiaoAiStore,
+  type XiaoAiAuth,
+  type XiaoAiDevice,
+} from "@/store/xiaoai-store";
+
+/**
+ * 需要走 player_play_music 接口的小爱音箱硬件型号列表（参考 MiService / xiaomusic）
+ */
+export const USE_PLAY_MUSIC_HARDWARE = new Set([
+  "LX04",
+  "LX05",
+  "LX06",
+  "L05B",
+  "L05C",
+  "L06",
+  "L06A",
+  "X08A",
+  "X08C",
+  "X08E",
+  "X8S",
+  "X8F",
+  "X4B",
+  "X10A",
+  "OH2",
+  "OH2P",
+  "OH11",
+  "QH2P",
+  "X6A",
+  "L15A",
+  "L16A",
+  "L17A",
+]);
+
+export interface XiaoAiPlayStatus {
+  /** 0=stopped, 1=playing, 2=paused */
+  status: number;
+  volume?: number;
+  positionMs?: number;
+  durationMs?: number;
+}
+
+/**
+ * 从 WebView 捕获的合并 Cookie 字符串中提取小米账号凭证
+ */
+export function parseXiaomiCookie(cookieStr: string): XiaoAiAuth | null {
+  if (!cookieStr) return null;
+  const map = new Map<string, string>();
+  for (const part of cookieStr.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx <= 0) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key && val && val.toUpperCase() !== "EXPIRED") {
+      map.set(key, val);
+    }
+  }
+  const userId = map.get("userId") || map.get("cUserId");
+  const serviceToken = map.get("serviceToken");
+  if (!userId || !serviceToken) return null;
+
+  return {
+    userId,
+    serviceToken,
+    passToken: map.get("passToken"),
+    deviceId: map.get("deviceId"),
+  };
+}
+
+export function shouldUsePlayMusicApi(
+  hardware?: string,
+  forceCompatibility?: boolean
+): boolean {
+  if (forceCompatibility) return true;
+  if (!hardware) return false;
+  return USE_PLAY_MUSIC_HARDWARE.has(hardware.toUpperCase());
+}
+
+/**
+ * 判断音频地址或格式标记是否为 FLAC（部分小爱型号如 L05C/LX06 不支持硬件解码 FLAC）
+ */
+export function isFlacStreamUrl(url: string, audioFormat?: string): boolean {
+  if (audioFormat?.toLowerCase() === "flac") return true;
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  const pathOnly = lower.split("?")[0] ?? lower;
+  return (
+    pathOnly.endsWith(".flac") ||
+    lower.includes("format=flac") ||
+    lower.includes("format$flac")
+  );
+}
+
+/**
+ * 判断音频地址是否必须经过手机局域网代理中转才能被小爱音箱拉取
+ */
+export function shouldProxyCastUrl(
+  url: string,
+  proxyAllStreams: boolean
+): boolean {
+  if (!url) return false;
+  if (proxyAllStreams) return true;
+  if (
+    url.startsWith("file://") ||
+    url.startsWith("content://") ||
+    url.startsWith("/")
+  ) {
+    return true;
+  }
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "::1"
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function prepareCastUrl(
+  audioUrl: string,
+  proxyAllStreams: boolean,
+  startRatio?: number
+): Promise<string> {
+  const needsOffsetProxy = typeof startRatio === "number" && startRatio > 0.005;
+  if (!needsOffsetProxy && !shouldProxyCastUrl(audioUrl, proxyAllStreams)) {
+    return audioUrl;
+  }
+  if (!isXiaoAiSupported()) {
+    throw new Error("当前环境不支持局域网音频中转");
+  }
+  const res = await XiaoAi.registerCastStream({
+    url: audioUrl,
+    ...(needsOffsetProxy ? { startRatio } : {}),
+  });
+  return res.proxyUrl;
+}
+
+async function tryRefreshAuth(auth: XiaoAiAuth): Promise<XiaoAiAuth | null> {
+  if (!auth.passToken || !isXiaoAiSupported()) return null;
+  try {
+    const refreshed = await XiaoAi.refreshServiceToken({
+      userId: auth.userId,
+      passToken: auth.passToken,
+      deviceId: auth.deviceId,
+    });
+    const nextAuth: XiaoAiAuth = {
+      userId: refreshed.userId,
+      serviceToken: refreshed.serviceToken,
+      passToken: refreshed.passToken || auth.passToken,
+      deviceId: refreshed.deviceId || auth.deviceId,
+    };
+    useXiaoAiStore.getState().setAuth(nextAuth);
+    return nextAuth;
+  } catch (err) {
+    logger.warn("XiaoAi", "refreshServiceToken failed", err);
+    return null;
+  }
+}
+
+async function minaRequest<T = Record<string, unknown>>(
+  method: "GET" | "POST",
+  path: string,
+  options?: {
+    query?: Record<string, string>;
+    body?: Record<string, string>;
+    allowRetry?: boolean;
+  }
+): Promise<T> {
+  if (!isXiaoAiSupported()) {
+    throw new Error(
+      "当前设备不支持小爱音箱原生插件，请先同步 Android 原生代码"
+    );
+  }
+  const store = useXiaoAiStore.getState();
+  const auth = store.auth;
+  if (!auth?.userId || !auth?.serviceToken) {
+    throw new Error("请先登录小米账号");
+  }
+
+  const res = await XiaoAi.requestMinaApi({
+    method,
+    path,
+    userId: auth.userId,
+    serviceToken: auth.serviceToken,
+    deviceId: auth.deviceId,
+    query: options?.query,
+    body: options?.body,
+  });
+
+  const payload = res.data as {
+    code?: number;
+    message?: string;
+    data?: T;
+  } | null;
+  const isAuthErr =
+    res.status === 401 ||
+    (payload?.code !== undefined &&
+      payload.code !== 0 &&
+      String(payload.message ?? "")
+        .toLowerCase()
+        .includes("auth"));
+
+  if (isAuthErr && options?.allowRetry !== false) {
+    const refreshed = await tryRefreshAuth(auth);
+    if (refreshed) {
+      return minaRequest<T>(method, path, { ...options, allowRetry: false });
+    }
+    throw new Error("小米账号登录已过期，请重新登录");
+  }
+
+  if (res.status < 200 || res.status >= 300 || !payload) {
+    throw new Error(`小米接口请求失败 (${res.status})`);
+  }
+
+  if (payload.code !== 0) {
+    throw new Error(payload.message || `小米接口错误 (${payload.code})`);
+  }
+
+  return (payload.data ?? (payload as unknown)) as T;
+}
+
+export async function getDeviceList(): Promise<XiaoAiDevice[]> {
+  const data = await minaRequest<XiaoAiDevice[]>(
+    "GET",
+    "/admin/v2/device_list",
+    {
+      query: { master: "0" },
+    }
+  );
+  return Array.isArray(data) ? data : [];
+}
+
+async function ubusRequest(
+  deviceId: string,
+  method: string,
+  path: string,
+  message: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const data = await minaRequest<Record<string, unknown>>(
+    "POST",
+    "/remote/ubus",
+    {
+      body: {
+        deviceId,
+        method,
+        path,
+        message: JSON.stringify(message),
+      },
+    }
+  );
+  if (typeof data?.code === "number" && data.code !== 0) {
+    throw new Error(`音箱拒绝执行 ${method} (code=${data.code})`);
+  }
+  return data;
+}
+
+export async function textToSpeech(
+  deviceId: string,
+  text: string
+): Promise<void> {
+  await ubusRequest(deviceId, "text_to_speech", "mibrain", {
+    text,
+    save: 0,
+  });
+}
+
+export interface XiaoAiConversationRecord {
+  requestId: string;
+  time: number;
+  query: string;
+}
+
+export async function getConversations(
+  speakerDeviceId: string,
+  hardware = "",
+  limit = 2,
+  allowRetry = true
+): Promise<XiaoAiConversationRecord[]> {
+  if (!isXiaoAiSupported()) return [];
+  const auth = useXiaoAiStore.getState().auth;
+  if (!auth?.userId || !auth?.serviceToken) return [];
+
+  const res = await XiaoAi.getConversations({
+    userId: auth.userId,
+    serviceToken: auth.serviceToken,
+    clientDeviceId: auth.deviceId,
+    speakerDeviceId,
+    hardware,
+    limit,
+  });
+
+  const payload = res.data as {
+    code?: number;
+    message?: string;
+    data?: string;
+  } | null;
+  const isAuthErr =
+    res.status === 401 ||
+    (payload?.code !== undefined &&
+      payload.code !== 0 &&
+      String(payload.message ?? "")
+        .toLowerCase()
+        .includes("auth"));
+
+  if (isAuthErr && allowRetry) {
+    const refreshed = await tryRefreshAuth(auth);
+    if (refreshed) {
+      return getConversations(speakerDeviceId, hardware, limit, false);
+    }
+    return [];
+  }
+
+  if (
+    res.status < 200 ||
+    res.status >= 300 ||
+    !payload ||
+    payload.code !== 0 ||
+    typeof payload.data !== "string" ||
+    !payload.data
+  ) {
+    return [];
+  }
+
+  try {
+    const parsed = JSON.parse(payload.data) as {
+      records?: Array<{ requestId?: string; time?: number; query?: string }>;
+    };
+    return (parsed.records ?? [])
+      .filter((r) => typeof r.time === "number" && typeof r.query === "string")
+      .map((r) => ({
+        requestId: r.requestId ?? "",
+        time: r.time!,
+        query: r.query!.trim(),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export async function playerSetLoop(
+  deviceId: string,
+  type: 0 | 1 | 2
+): Promise<void> {
+  await ubusRequest(deviceId, "player_set_loop", "mediaplayer", {
+    media: "common",
+    type,
+  });
+}
+
+export async function playByUrl(
+  deviceId: string,
+  url: string,
+  hardware?: string,
+  forceCompatibility?: boolean
+): Promise<void> {
+  if (shouldUsePlayMusicApi(hardware, forceCompatibility)) {
+    const audioId = "1582971365183456177";
+    const music = {
+      payload: {
+        audio_type: "",
+        audio_items: [
+          {
+            item_id: {
+              audio_id: audioId,
+              cp: {
+                album_id: "-1",
+                episode_index: 0,
+                id: "355454500",
+                name: "xiaowei",
+              },
+            },
+            stream: { url },
+          },
+        ],
+        list_params: {
+          listId: "-1",
+          loadmore_offset: 0,
+          origin: "xiaowei",
+          type: "MUSIC",
+        },
+      },
+      play_behavior: "REPLACE_ALL",
+    };
+
+    await ubusRequest(deviceId, "player_play_music", "mediaplayer", {
+      startaudioid: audioId,
+      music: JSON.stringify(music),
+    });
+    return;
+  }
+
+  await ubusRequest(deviceId, "player_play_url", "mediaplayer", {
+    url,
+    type: 2,
+    media: "app_ios",
+  });
+}
+
+export async function playerPlay(deviceId: string): Promise<void> {
+  await ubusRequest(deviceId, "player_play_operation", "mediaplayer", {
+    action: "play",
+    media: "app_ios",
+  });
+}
+
+export async function playerPause(deviceId: string): Promise<void> {
+  await ubusRequest(deviceId, "player_play_operation", "mediaplayer", {
+    action: "pause",
+    media: "app_ios",
+  });
+}
+
+export async function playerStop(deviceId: string): Promise<void> {
+  await ubusRequest(deviceId, "player_play_operation", "mediaplayer", {
+    action: "stop",
+    media: "app_ios",
+  });
+}
+
+export async function playerSetPosition(
+  deviceId: string,
+  positionMs: number
+): Promise<void> {
+  const clamped = Math.max(0, Math.round(positionMs));
+  await ubusRequest(deviceId, "player_set_position", "mediaplayer", {
+    position: clamped,
+    media: "app_ios",
+  });
+}
+
+export async function playerSetVolume(
+  deviceId: string,
+  volume: number
+): Promise<void> {
+  const clamped = Math.max(0, Math.min(100, Math.round(volume)));
+  await ubusRequest(deviceId, "player_set_volume", "mediaplayer", {
+    volume: clamped,
+    media: "app_ios",
+  });
+}
+
+export async function playerGetStatus(
+  deviceId: string
+): Promise<XiaoAiPlayStatus | null> {
+  const res = await ubusRequest(
+    deviceId,
+    "player_get_play_status",
+    "mediaplayer",
+    {
+      media: "app_ios",
+    }
+  );
+  const infoRaw = res?.info;
+  if (typeof infoRaw !== "string" || !infoRaw) return null;
+  try {
+    const info = JSON.parse(infoRaw) as {
+      status?: number;
+      volume?: number;
+      play_song_detail?: { position?: number; duration?: number };
+    };
+    return {
+      status: typeof info.status === "number" ? info.status : 0,
+      volume: typeof info.volume === "number" ? info.volume : undefined,
+      positionMs: info.play_song_detail?.position,
+      durationMs: info.play_song_detail?.duration,
+    };
+  } catch {
+    return null;
+  }
+}

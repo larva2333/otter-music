@@ -15,6 +15,7 @@
     <!-- 网络权限 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
     <!-- 应用内更新：下载完 apk 后直接拉起系统安装器 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -25,6 +26,15 @@
     <!-- 通知栏快捷开关「不锁屏」：写 Settings.Global.STAY_ON_WHILE_PLUGGED_IN。
          该权限只能通过 adb 授予（非运行时权限），未授予时磁贴会提示授权命令。 -->
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
+
+    <!-- Android 11+ 包可见性：允许检测并拉起小米扫一扫 / 米家 -->
+    <queries>
+        <package android:name="com.xiaomi.scanner" />
+        <package android:name="com.xiaomi.smarthome" />
+        <intent>
+            <action android:name="miui.intent.action.scanbarcode" />
+        </intent>
+    </queries>
 
     <application
         android:requestLegacyExternalStorage="true"

@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useMusicStore } from "@/store/music-store";
+import { useXiaoAiStore } from "@/store/xiaoai-store";
 import {
   MediaSession,
   type ActionHandlerOptions,
@@ -11,6 +12,11 @@ import { logger } from "@/lib/logger";
 import { fadeOutAndPause, restoreVolume } from "@/lib/audio-fade";
 
 const BLOB_CONVERT_TIMEOUT_MS = 3000;
+/**
+ * 切歌首帧 coverUrl 还在异步查链时的等待窗口（ms）：
+ * 避免先下发 `artwork: []` 触发原生把应用图标推给媒体卡片/灵动岛。
+ */
+const ARTWORK_PENDING_GRACE_MS = 600;
 
 /**
  * 通知栏上的自定义按钮，不属于 MediaSession 标准动作，需要插件原生支持。
@@ -91,6 +97,9 @@ export function useMediaSessionIntegration(
 ) {
   const currentTrack = useMusicStore((s) => s.queue[s.currentIndex]);
   const isPlaying = useMusicStore((s) => s.isPlaying);
+  const storeDuration = useMusicStore((s) => s.duration);
+  const seekTimestamp = useMusicStore((s) => s.seekTimestamp);
+  const castEnabled = useXiaoAiStore((s) => s.castEnabled);
   const hasUserGesture = useMusicStore((s) => s.hasUserGesture);
   const isRepeat = useMusicStore((s) => s.isRepeat);
   const isShuffle = useMusicStore((s) => s.isShuffle);
@@ -118,10 +127,34 @@ export function useMediaSessionIntegration(
 
   useEffect(() => {
     let cancelled = false;
+    let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
     const updateMetadata = async () => {
       if (!currentTrack) return;
       if (!hasUserGesture) return;
+
+      const pushMetadata = async (safeArtwork: { src: string }[]) => {
+        if (cancelled) return;
+        await MediaSession.setMetadata({
+          title: currentTrack.name || "Unknown Track",
+          artist: currentTrack.artist?.join("/") || "Unknown Artist",
+          album: currentTrack.album || "",
+          artwork: safeArtwork,
+        });
+      };
+
+      const shouldWaitCover =
+        !coverUrl &&
+        Boolean(currentTrack.pic_id) &&
+        (navigator.onLine || currentTrack.source === "local");
+      if (shouldWaitCover) {
+        fallbackTimer = setTimeout(() => {
+          void pushMetadata([]).catch((e) =>
+            logger.error("MediaSession", "MediaSession metadata error:", e)
+          );
+        }, ARTWORK_PENDING_GRACE_MS);
+        return;
+      }
 
       try {
         let resolvedArtworkUrl = sanitizeMediaSessionArtworkUrl(coverUrl);
@@ -140,13 +173,7 @@ export function useMediaSessionIntegration(
             ? [{ src: resolvedArtworkUrl }]
             : [];
 
-        if (cancelled) return;
-        await MediaSession.setMetadata({
-          title: currentTrack.name || "Unknown Track",
-          artist: currentTrack.artist?.join("/") || "Unknown Artist",
-          album: currentTrack.album || "",
-          artwork: safeArtwork,
-        });
+        await pushMetadata(safeArtwork);
       } catch (e) {
         logger.error("MediaSession", "MediaSession metadata error:", e);
       }
@@ -155,6 +182,7 @@ export function useMediaSessionIntegration(
 
     return () => {
       cancelled = true;
+      if (fallbackTimer) clearTimeout(fallbackTimer);
     };
   }, [currentTrack, coverUrl, hasUserGesture]);
 
@@ -163,13 +191,17 @@ export function useMediaSessionIntegration(
 
     const updatePlaybackState = async () => {
       try {
-        const playbackState = audio
-          ? audio.paused
-            ? "paused"
-            : "playing"
-          : isPlaying
+        const playbackState = castEnabled
+          ? isPlaying
             ? "playing"
-            : "paused";
+            : "paused"
+          : audio
+            ? audio.paused
+              ? "paused"
+              : "playing"
+            : isPlaying
+              ? "playing"
+              : "paused";
 
         await MediaSession.setPlaybackState({
           playbackState,
@@ -185,7 +217,7 @@ export function useMediaSessionIntegration(
 
     syncPlaybackState();
 
-    if (!audio) return;
+    if (!audio || castEnabled) return;
 
     const playbackEvents: Array<keyof HTMLMediaElementEventMap> = [
       "play",
@@ -205,12 +237,38 @@ export function useMediaSessionIntegration(
         audio.removeEventListener(event, syncPlaybackState);
       });
     };
-  }, [audioRef, isPlaying, currentTrack?.id]);
+  }, [audioRef, isPlaying, castEnabled, currentTrack?.id]);
 
   // 播放进度同步：通知栏/锁屏/背屏（小米 17 Pro 等双屏机）卡片的进度条
   // 依赖 positionState（秒）。系统按 playbackRate 自行推算位置，
   // 无需高频过桥，timeupdate 节流到 1 秒即可；seek/换曲立即刷新。
   useEffect(() => {
+    if (castEnabled) {
+      const syncCastPosition = () => {
+        const ms = useMusicStore.getState();
+        const duration =
+          Number.isFinite(ms.duration) && ms.duration > 0 ? ms.duration : 0;
+        if (duration <= 0) return;
+        const position = Math.max(
+          0,
+          Math.min(ms.currentAudioTime || 0, duration)
+        );
+        try {
+          void MediaSession.setPositionState({
+            duration,
+            position,
+            playbackRate: ms.isPlaying ? 1 : 0,
+          });
+        } catch (e) {
+          logger.error("MediaSession", "MediaSession position error:", e);
+        }
+      };
+
+      syncCastPosition();
+      const timer = window.setInterval(syncCastPosition, 1000);
+      return () => window.clearInterval(timer);
+    }
+
     const audio = audioRef.current;
     if (!audio) return;
 
@@ -262,7 +320,14 @@ export function useMediaSessionIntegration(
         );
       });
     };
-  }, [audioRef, currentTrack?.id]);
+  }, [
+    audioRef,
+    castEnabled,
+    isPlaying,
+    storeDuration,
+    seekTimestamp,
+    currentTrack?.id,
+  ]);
 
   useEffect(() => {
     const actionHandlers: [
@@ -273,6 +338,10 @@ export function useMediaSessionIntegration(
         "play",
         () => {
           useMusicStore.getState().setUserGesture();
+          if (useXiaoAiStore.getState().castEnabled) {
+            useMusicStore.getState().setIsPlaying(true);
+            return;
+          }
           const audio = audioRef.current;
           if (!audio) return;
           restoreVolume(audio, useMusicStore.getState().volume);

@@ -38,6 +38,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(AppInstallerPlugin.class);
         registerPlugin(CacheManagerPlugin.class);
         registerPlugin(GestureNavPlugin.class);
+        registerPlugin(XiaoAiPlugin.class);
         super.onCreate(savedInstanceState);
         useTransientSystemBars();
         applyWebViewBackground();

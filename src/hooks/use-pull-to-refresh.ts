@@ -50,6 +50,7 @@ export function usePullToRefresh(
   });
 
   useEffect(() => {
+    if (!enabled) return;
     const el = targetRef.current;
     if (!el) return;
 
@@ -162,12 +163,14 @@ export function usePullToRefresh(
     el.addEventListener("touchcancel", handleCancel, { passive: true });
 
     return () => {
+      tracking = false;
+      if (statusRef.current !== "idle") reset(false);
       el.removeEventListener("touchstart", handleStart);
       el.removeEventListener("touchmove", handleMove);
       el.removeEventListener("touchend", handleEnd);
       el.removeEventListener("touchcancel", handleCancel);
     };
-  }, [targetRef]);
+  }, [targetRef, enabled]);
 
   return { status, indicatorRef };
 }

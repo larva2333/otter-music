@@ -3,7 +3,7 @@ import {
   useState,
   useMemo,
   useCallback,
-  useRef,
+  type ReactNode,
   type RefObject,
 } from "react";
 import { Button } from "@/components/ui/button";
@@ -20,6 +20,11 @@ import { useMusicStore, type MusicState } from "@/store/music-store";
 import { useMarketSession } from "@/store/session/market-session";
 import { PlaylistGrid } from "./PlaylistGrid";
 import { SubTabBar } from "./SubTabBar";
+import {
+  MarketSubHeader,
+  MarketSubTabPanes,
+  type MarketSectionProps,
+} from "./MarketPaneShell";
 import { useNeteaseStore } from "@/store/netease-store";
 import { logger } from "@/lib/logger";
 import { usePullToRefresh } from "@/hooks/use-pull-to-refresh";
@@ -224,19 +229,39 @@ const AlbumGrid = ({
   </div>
 );
 
+function MinePullPane({
+  scrollRef,
+  enabled,
+  onRefresh,
+  children,
+}: {
+  scrollRef: RefObject<HTMLDivElement | null>;
+  enabled: boolean;
+  onRefresh: () => void;
+  children: ReactNode;
+}) {
+  const { status: pullStatus, indicatorRef } = usePullToRefresh(scrollRef, {
+    onRefresh,
+    enabled,
+  });
+
+  return (
+    <div className="px-4 pb-bottom-stack">
+      <PullRefreshIndicator indicatorRef={indicatorRef} status={pullStatus} />
+      <div className="pt-4">{children}</div>
+    </div>
+  );
+}
+
 export function MineSection({
   embedded = false,
-  scrollRef: scrollRefProp,
   isActive = true,
+  barId = "mine",
+  onScrollNode,
 }: {
   embedded?: boolean;
-  /** 外层滚动容器；传入时在其上启用下拉刷新 */
-  scrollRef?: RefObject<HTMLElement | null>;
-  isActive?: boolean;
-} = {}) {
+} & MarketSectionProps = {}) {
   const navigate = useNavigate();
-  const localScrollRef = useRef<HTMLElement>(null);
-  const activeScrollRef = scrollRefProp ?? localScrollRef;
   const {
     mineTab,
     setMineTab,
@@ -249,15 +274,6 @@ export function MineSection({
     loadMoreError,
     handleRetry,
   } = useMineData();
-
-  // 下拉刷新：清空当前 tab 缓存触发重新拉取（未登录时无数据可刷，禁用）
-  const { status: pullStatus, indicatorRef } = usePullToRefresh(
-    activeScrollRef,
-    {
-      onRefresh: handleRetry,
-      enabled: !!currentUserId,
-    }
-  );
 
   // Tab Configurations
   const tabs: MineTabConfig[] = useMemo(
@@ -342,60 +358,89 @@ export function MineSection({
   const activeTabConfig = tabs.find((t) => t.id === mineTab) || tabs[0];
   const isDataReady = !!mineData[mineTab as keyof typeof mineData];
 
-  // 发现页「我的」激活时再次点击底部「发现」tab：循环切换 创建 / 收藏 / 专辑
+  // 发现页「我的」激活时再次点击底部「发现」tab：循环切换 创建 / 收藏 / 专辑（保留各子 tab 位置）
   useTabReclick("search", () => {
     if (embedded || !isActive) return;
     const idx = tabs.findIndex((t) => t.id === mineTab);
     const nextTab = tabs[(idx + 1) % tabs.length];
     if (nextTab) setMineTab(nextTab.id);
-    activeScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   });
 
-  return (
-    <div
-      className={cn(
-        // embedded：嵌在「我的」页里时不再自带外边距，由父级控制节奏
-        embedded ? "space-y-4" : "px-4 pb-bottom-stack"
-      )}
-    >
-      <PullRefreshIndicator indicatorRef={indicatorRef} status={pullStatus} />
-      {/* 与「推荐」页 tab 行同构并对齐底边线 */}
-      <div
-        className={cn(
-          "flex items-center justify-between relative gap-4",
-          embedded ? "h-10 mb-3 px-1" : "-mx-4 px-5 h-[52px] pt-1 border-b mb-4"
-        )}
-      >
-        <SubTabBar
-          tabs={tabs}
-          activeId={mineTab}
-          onChange={(id) => setMineTab(id as MusicState["lastMineTab"])}
-          scrollable
-        />
-        {/* Action Button Area */}
-        <div className="transition-opacity animate-in fade-in duration-200 shrink-0">
-          {activeTabConfig.action}
+  const renderTabBody = (content: ReactNode) => {
+    if (loading && !isDataReady) {
+      return (
+        <div className="h-60 flex items-center justify-center text-muted-foreground">
+          <Loader2 className="h-6 w-6 animate-spin text-primary" />
         </div>
-      </div>
+      );
+    }
+    if (error) {
+      return (
+        <EmptyState
+          text={error}
+          action={
+            <Button size="sm" onClick={handleRetry}>
+              重试
+            </Button>
+          }
+        />
+      );
+    }
+    return content;
+  };
 
-      <div>
-        {loading && !isDataReady ? (
-          <div className="h-60 flex items-center justify-center text-muted-foreground">
-            <Loader2 className="h-6 w-6 animate-spin text-primary" />
-          </div>
-        ) : error ? (
-          <EmptyState
-            text={error}
-            action={
-              <Button size="sm" onClick={handleRetry}>
-                重试
-              </Button>
-            }
+  if (embedded) {
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between relative gap-4 h-10 mb-3 px-1">
+          <SubTabBar
+            tabs={tabs}
+            activeId={mineTab}
+            onChange={(id) => setMineTab(id as MusicState["lastMineTab"])}
+            scrollable
           />
-        ) : (
-          activeTabConfig.content
-        )}
+          <div className="transition-opacity animate-in fade-in duration-200 shrink-0">
+            {activeTabConfig.action}
+          </div>
+        </div>
+        <div>{renderTabBody(activeTabConfig.content)}</div>
       </div>
-    </div>
+    );
+  }
+
+  return (
+    <MarketSubTabPanes
+      barId={barId}
+      isPageActive={isActive}
+      activeTab={mineTab}
+      storagePrefix="scroll-market-subtab:mine"
+      onScrollNode={onScrollNode}
+      header={
+        <MarketSubHeader className="justify-between relative gap-4">
+          <SubTabBar
+            tabs={tabs}
+            activeId={mineTab}
+            onChange={(id) => setMineTab(id as MusicState["lastMineTab"])}
+            scrollable
+          />
+          {/* Action Button Area */}
+          <div className="transition-opacity animate-in fade-in duration-200 shrink-0">
+            {activeTabConfig.action}
+          </div>
+        </MarketSubHeader>
+      }
+      panes={tabs.map((tab) => ({
+        id: tab.id,
+        render: ({ isTabActive, scrollRef: paneScrollRef }) => (
+          <MinePullPane
+            scrollRef={paneScrollRef}
+            enabled={isTabActive && !!currentUserId}
+            onRefresh={handleRetry}
+          >
+            {renderTabBody(tab.content)}
+          </MinePullPane>
+        ),
+      }))}
+    />
   );
 }

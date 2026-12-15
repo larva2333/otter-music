@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useMusicStore } from "@/store/music-store";
+import { useXiaoAiStore } from "@/store/xiaoai-store";
 import { logger } from "@/lib/logger";
 import { fadeOutAndPause, restoreVolume } from "@/lib/audio-fade";
 
@@ -9,12 +10,13 @@ export function useAudioPlaybackControl(
 ) {
   const isPlaying = useMusicStore((s) => s.isPlaying);
   const setIsPlaying = useMusicStore((s) => s.setIsPlaying);
+  const castEnabled = useXiaoAiStore((s) => s.castEnabled);
 
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
 
-    if (!isPlaying) {
+    if (!isPlaying || castEnabled) {
       // 硬 pause 会截断解码器输出（一声 pop），系统音频通路的残留缓冲
       // 听起来就是「尾音」。暂停走平滑淡出 + 静音排空后再 pause，
       // 音量停在 0，恢复播放时由 restoreVolume 同步写回。
@@ -36,5 +38,5 @@ export function useAudioPlaybackControl(
         }
       });
     }
-  }, [isPlaying, setIsPlaying]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [isPlaying, castEnabled, setIsPlaying]); // eslint-disable-line react-hooks/exhaustive-deps
 }

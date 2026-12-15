@@ -42,6 +42,11 @@ import { MineSection } from "./MineSection";
 import { RecommendSection } from "./RecommendSection";
 import { RadarSection } from "./RadarSection";
 import { ArtistSection } from "./ArtistSection";
+import {
+  MarketPaneShell,
+  MarketSubHeader,
+  type MarketSectionProps,
+} from "./MarketPaneShell";
 import { logger } from "@/lib/logger";
 
 /** 歌单广场每页条数：手机 4 列 × 10 行，避免每滑几行就停顿等分页加载 */
@@ -52,7 +57,10 @@ const MAX_KEPT_CATEGORIES = 8;
 const getSnapshotKey = (category: string) => `market-snapshot:${category}`;
 
 /** 特殊分类 → 独立 Section 组件；未命中则走下方网易云歌单浏览分支。 */
-const MARKET_SECTIONS: Record<string, ComponentType> = {
+const MARKET_SECTIONS: Record<
+  string,
+  ComponentType<MarketSectionProps & { hideTitle?: boolean }>
+> = {
   mine: MineSection,
   recommend: RecommendSection,
   radar: RadarSection,
@@ -65,14 +73,20 @@ const MARKET_SECTIONS: Record<string, ComponentType> = {
 /** 还没挂载过的分类页用轻量骨架占位：手指滑出来时直接有结构、不是一块空白 */
 function MarketPaneSkeleton({ title }: { title: string }) {
   return (
-    <div className="flex-1 min-h-0 overflow-hidden px-4 pb-bottom-stack">
-      <div className="flex items-center -mx-4 px-5 h-[52px] pt-1 border-b mb-4">
-        <h2 className="text-base font-bold text-foreground tracking-wide truncate">
-          {title}
-        </h2>
+    <MarketPaneShell
+      scrollClassName="overflow-hidden"
+      header={
+        <MarketSubHeader>
+          <h2 className="text-base font-bold text-foreground tracking-wide truncate">
+            {title}
+          </h2>
+        </MarketSubHeader>
+      }
+    >
+      <div className="px-4 pt-4 pb-bottom-stack">
+        <PlaylistGridSkeleton count={12} />
       </div>
-      <PlaylistGridSkeleton count={12} />
-    </div>
+    </MarketPaneShell>
   );
 }
 
@@ -100,7 +114,6 @@ function MarketCategoryPane({
     barId === "全部" && marketFilter ? marketFilter : barId;
   const ActiveSection = MARKET_SECTIONS[effectiveCategory];
   const isBrowseEnabled = !NON_BROWSE_CATEGORIES.has(effectiveCategory);
-  const billboardGroup = useMusicStore((s) => s.lastBillboardGroup);
 
   const snapshotKey = useMemo(
     () => getSnapshotKey(effectiveCategory),
@@ -189,9 +202,14 @@ function MarketCategoryPane({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [effectiveCategory, snapshotKey, isBrowseEnabled]);
 
+  const hasSubTabScroll =
+    effectiveCategory === "mine" ||
+    effectiveCategory === "recommend" ||
+    effectiveCategory === "Billboard";
   const { scrollRef: paneScrollRef } = useScrollSave(
-    `scroll-${snapshotKey}${effectiveCategory === "Billboard" ? `:${billboardGroup}` : ""}`,
-    browse.items.length > 0 || !isBrowseEnabled
+    `scroll-${snapshotKey}`,
+    browse.items.length > 0 || !isBrowseEnabled,
+    !hasSubTabScroll
   );
 
   const setScrollNode = useCallback(
@@ -244,80 +262,84 @@ function MarketCategoryPane({
   const pageTitle = effectiveCategory === "全部" ? "全部" : effectiveCategory;
 
   return (
-    <div
-      ref={setScrollNode}
-      data-market-pane={barId}
-      data-page-scroll={isActive ? "" : undefined}
-      data-page-active={isActive ? "true" : "false"}
-      aria-hidden={!isActive || undefined}
-      className="flex-1 min-h-0 overflow-y-auto custom-scrollbar"
-    >
-      {isBrowseEnabled && (
-        <PullRefreshIndicator indicatorRef={indicatorRef} status={pullStatus} />
-      )}
-
-      {/* 页内标题行：只在「歌单广场」tab 显示 */}
+    <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+      {/* 页内筛选标题行：只在「歌单广场」tab 显示，固定在滚动区上方 */}
       {barId === "全部" && (
-        <div className="flex items-center gap-2 px-5 h-[52px] pt-1 border-b">
+        <MarketSubHeader className="gap-2">
           <PlaylistCategorySelector
             activeCategory={effectiveCategory}
             onSelect={handleFilterPick}
             trigger={
-              <div className="flex items-center gap-2 cursor-pointer select-none">
+              <button
+                type="button"
+                className="flex items-center gap-2 cursor-pointer select-none text-left"
+              >
                 <span className="text-base font-bold text-foreground tracking-wide shrink-0">
                   {effectiveCategory === "全部" ? barName : pageTitle}
                 </span>
                 <span className="h-8 w-8 rounded-full shrink-0 flex items-center justify-center bg-secondary/50 hover:bg-secondary transition-colors">
                   <LayoutGrid className="h-4 w-4 text-muted-foreground" />
                 </span>
-              </div>
+              </button>
             }
           />
-        </div>
+        </MarketSubHeader>
       )}
 
       {ActiveSection ? (
-        effectiveCategory === "mine" ? (
-          <MineSection scrollRef={paneScrollRef} isActive={isActive} />
-        ) : effectiveCategory === "recommend" ? (
-          <RecommendSection scrollRef={paneScrollRef} isActive={isActive} />
-        ) : effectiveCategory === "Billboard" ? (
-          <BillboardSection scrollRef={paneScrollRef} isActive={isActive} />
-        ) : (
-          <ActiveSection />
-        )
+        <ActiveSection
+          barId={barId}
+          isActive={isActive}
+          scrollRef={paneScrollRef}
+          onScrollNode={setScrollNode}
+          {...(barId === "全部" && effectiveCategory === "Billboard"
+            ? { hideTitle: true }
+            : {})}
+        />
       ) : (
-        <div className="px-4 pb-bottom-stack">
-          {barId === "toplist" ? (
-            <div className="flex items-center -mx-4 px-5 h-[52px] pt-1 border-b mb-4">
-              <h2 className="text-base font-bold text-foreground tracking-wide truncate">
-                排行榜
-              </h2>
-            </div>
-          ) : (
-            <div className="pt-4" />
+        <MarketPaneShell
+          barId={barId}
+          isActive={isActive}
+          scrollRef={setScrollNode}
+          header={
+            barId === "toplist" ? (
+              <MarketSubHeader>
+                <h2 className="text-base font-bold text-foreground tracking-wide truncate">
+                  排行榜
+                </h2>
+              </MarketSubHeader>
+            ) : undefined
+          }
+        >
+          {isBrowseEnabled && (
+            <PullRefreshIndicator
+              indicatorRef={indicatorRef}
+              status={pullStatus}
+            />
           )}
 
-          {showGridSkeleton ? (
-            <PlaylistGridSkeleton count={skeletonCount} />
-          ) : (
-            <PlaylistGrid list={browse.items} onClick={onOpenPlaylist} />
-          )}
+          <div className="px-4 pt-4 pb-bottom-stack">
+            {showGridSkeleton ? (
+              <PlaylistGridSkeleton count={skeletonCount} />
+            ) : (
+              <PlaylistGrid list={browse.items} onClick={onOpenPlaylist} />
+            )}
 
-          {(browse.hasMore || (browse.fetching && !browse.loading)) && (
-            <div
-              ref={browse.observerTargetRef}
-              className="h-12 w-full mt-6 flex items-center justify-center opacity-80"
-            >
-              {browse.fetching && !browse.loading && (
-                <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                  <span>加载中...</span>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
+            {(browse.hasMore || (browse.fetching && !browse.loading)) && (
+              <div
+                ref={browse.observerTargetRef}
+                className="h-12 w-full mt-6 flex items-center justify-center opacity-80"
+              >
+                {browse.fetching && !browse.loading && (
+                  <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>加载中...</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </MarketPaneShell>
       )}
     </div>
   );
@@ -708,7 +730,7 @@ export function PlaylistMarket() {
               <div key={filter.id} className="h-full w-full shrink-0">
                 <div
                   className={cn(
-                    "flex h-full w-full flex-col [contain:layout_style_paint]",
+                    "flex h-full w-full flex-col [contain:layout_style]",
                     !isNear && "hidden"
                   )}
                 >

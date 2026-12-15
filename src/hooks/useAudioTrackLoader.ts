@@ -1,6 +1,8 @@
 import { useEffect, useRef } from "react";
 import { getProxyUrl, isProxyUrl } from "@/lib/api";
 import { useMusicStore } from "@/store/music-store";
+import { useXiaoAiStore } from "@/store/xiaoai-store";
+import { XiaoAi, isXiaoAiSupported } from "@/plugins/xiaoai";
 import { useSourceQualityStore } from "@/store/source-quality-store";
 import { useDownloadStore } from "@/store/download-store";
 import { useOfflineStore } from "@/store/offline-store";
@@ -240,6 +242,35 @@ export function useAudioTrackLoader(
       /** 核心播放器加载逻辑 */
       const play = async (audioUrl: string) => {
         if (isStale()) return;
+        const xiaoai = useXiaoAiStore.getState();
+        if (xiaoai.castEnabled && xiaoai.selectedDeviceId) {
+          if (
+            isXiaoAiSupported() &&
+            (audioUrl.startsWith("http://") || audioUrl.startsWith("https://"))
+          ) {
+            const probe = await XiaoAi.probeStreamUrl({ url: audioUrl });
+            if (isStale()) return;
+            if (!probe.ok) {
+              const err = new Error(
+                `CAST_STREAM_INVALID_${probe.status}`
+              ) as Error & {
+                mediaErrorCode?: number;
+              };
+              err.mediaErrorCode = 4;
+              throw err;
+            }
+          }
+          getState().setCurrentAudioUrl(audioUrl);
+          await fadeOutPromise;
+          if (isStale()) return;
+          await muteAndPause(audio);
+          if (isStale()) return;
+          if (audio.src) {
+            audio.src = "";
+          }
+          getState().setIsPlaying(true);
+          return;
+        }
         if (audio.src !== audioUrl) {
           getState().setCurrentAudioUrl(audioUrl);
           // 等待切歌淡出与静音排空落定后再换流；若从切音质进来则先静音排空一帧

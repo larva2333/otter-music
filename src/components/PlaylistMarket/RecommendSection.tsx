@@ -2,7 +2,7 @@ import {
   useEffect,
   useState,
   useCallback,
-  useRef,
+  type ReactNode,
   type RefObject,
 } from "react";
 import {
@@ -19,6 +19,11 @@ import { useMarketSession } from "@/store/session/market-session";
 import { useNeteaseStore } from "@/store/netease-store";
 import { PlaylistGrid } from "./PlaylistGrid";
 import { SubTabBar } from "./SubTabBar";
+import {
+  MarketSubHeader,
+  MarketSubTabPanes,
+  type MarketSectionProps,
+} from "./MarketPaneShell";
 import { MusicPlaylistView } from "@/components/MusicPlaylistView";
 import { usePlayContextHandler } from "@/hooks/usePlayContextHandler";
 import { logger } from "@/lib/logger";
@@ -42,17 +47,38 @@ function EmptyState({
   );
 }
 
+function RecommendPullPane({
+  scrollRef,
+  enabled,
+  onRefresh,
+  children,
+}: {
+  scrollRef: RefObject<HTMLDivElement | null>;
+  enabled: boolean;
+  onRefresh: () => Promise<void>;
+  children: ReactNode;
+}) {
+  const { status: pullStatus, indicatorRef } = usePullToRefresh(scrollRef, {
+    enabled,
+    onRefresh,
+  });
+
+  return (
+    <div className="pb-bottom-stack">
+      <PullRefreshIndicator indicatorRef={indicatorRef} status={pullStatus} />
+      {children}
+    </div>
+  );
+}
+
 /**
  * 发现页「推荐」分类：单曲推荐（每日日推，下拉换一批）+ 歌单推荐（个性化推荐歌单）。
  */
 export function RecommendSection({
-  scrollRef: scrollRefProp,
   isActive = true,
-}: {
-  /** 外层滚动容器；传入时在其上启用下拉刷新 */
-  scrollRef?: RefObject<HTMLElement | null>;
-  isActive?: boolean;
-}) {
+  barId = "recommend",
+  onScrollNode,
+}: MarketSectionProps = {}) {
   const navigate = useNavigate();
   const cookie = useNeteaseStore((s) => s.cookie);
   const currentTrackId = useMusicStore((s) => s.queue[s.currentIndex]?.id);
@@ -146,108 +172,123 @@ export function RecommendSection({
   // 并列子 tab：单曲推荐 | 歌单推荐
   const [activeTab, setActiveTab] = useState<"songs" | "playlists">("songs");
 
-  // 下拉刷新：当前 tab 的数据重新拉取（单曲推荐 = 换一批）
-  const localScrollRef = useRef<HTMLElement>(null);
-  const activeScrollRef = scrollRefProp ?? localScrollRef;
-  const { status: pullStatus, indicatorRef } = usePullToRefresh(
-    activeScrollRef,
-    {
-      onRefresh: async () => {
-        if (activeTab === "songs") {
-          await shuffleDailySongs();
-        } else {
-          setMineData({ recommend: null });
-          await fetchPlaylists(true);
-        }
-      },
-    }
-  );
+  const refreshSongs = useCallback(async () => {
+    await shuffleDailySongs();
+  }, [shuffleDailySongs]);
 
-  // 发现页「推荐」激活时再次点击底部「发现」tab：在「单曲推荐 / 歌单推荐」间切换
+  const refreshPlaylists = useCallback(async () => {
+    setMineData({ recommend: null });
+    await fetchPlaylists(true);
+  }, [setMineData, fetchPlaylists]);
+
+  // 发现页「推荐」激活时再次点击底部「发现」tab：在「单曲推荐 / 歌单推荐」间切换（保留各自位置）
   useTabReclick("search", () => {
     if (!isActive) return;
     setActiveTab((prev) => (prev === "songs" ? "playlists" : "songs"));
-    activeScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   });
 
   // 外层不再统一 p-4：单曲推荐是「无界」列表，要顶到屏幕两边，
   // 内边距交给各自的分区（tab 行 px-5、歌单推荐 px-4）。
   return (
-    <div className="pb-bottom-stack">
-      <PullRefreshIndicator indicatorRef={indicatorRef} status={pullStatus} />
-
-      {/* 并列子 tab 行，高度与其它发现页子 tab 标题严格对齐并加通栏底边线 */}
-      <div className="px-5 h-[52px] pt-1 border-b">
-        <SubTabBar
-          tabs={[
-            { id: "songs", label: "单曲推荐" },
-            { id: "playlists", label: "歌单推荐" },
-          ]}
-          activeId={activeTab}
-          onChange={(id) => setActiveTab(id as "songs" | "playlists")}
-        />
-      </div>
-
-      {activeTab === "songs" ? (
-        <section className="pt-2.5">
-          {dailyLoading && dailyTracks.length === 0 ? (
-            <div className="h-60 flex items-center justify-center text-muted-foreground">
-              <Loader2 className="h-6 w-6 animate-spin text-primary" />
-            </div>
-          ) : dailyError ? (
-            <EmptyState
-              text={dailyError}
-              action={
-                <Button size="sm" onClick={loadDailySongs}>
-                  重试
-                </Button>
-              }
-            />
-          ) : (
-            /* 单曲推荐：不要表头（封面 / 标题 / 播放 / 搜索都是多余的），
-               列表直接铺满整宽，每行前面带歌曲封面。
-               externalScrollRef：复用外层页面的滚动容器 —— 否则这里会
-               嵌出一个几乎不可滚的内层滚动区，把触摸手势吃掉，页面划不动。 */
-            <MusicPlaylistView
-              title={dailyShuffled ? "换一批推荐" : "单曲推荐"}
-              tracks={dailyTracks}
-              onPlay={dailyOnPlay}
-              currentTrackId={currentTrackId}
-              isPlaying={isPlaying}
-              hideHeader
-              showTrackCover
-              noBottomSpacer
-              externalScrollRef={
-                activeScrollRef as RefObject<HTMLElement | null>
-              }
-            />
-          )}
-        </section>
-      ) : (
-        <section className="space-y-4 px-4 pt-4">
-          {playlistsLoading && !recommendPlaylists ? (
-            <div className="h-60 flex items-center justify-center text-muted-foreground">
-              <Loader2 className="h-6 w-6 animate-spin text-primary" />
-            </div>
-          ) : playlistsError ? (
-            <EmptyState
-              text="加载失败，请重试"
-              action={
-                <Button size="sm" onClick={() => void fetchPlaylists()}>
-                  重试
-                </Button>
-              }
-            />
-          ) : recommendPlaylists && recommendPlaylists.length > 0 ? (
-            <PlaylistGrid
-              list={recommendPlaylists}
-              onClick={(id) => navigate(`/netease-playlist/${id}`)}
-            />
-          ) : (
-            <EmptyState />
-          )}
-        </section>
-      )}
-    </div>
+    <MarketSubTabPanes
+      barId={barId}
+      isPageActive={isActive}
+      activeTab={activeTab}
+      storagePrefix="scroll-market-subtab:recommend"
+      onScrollNode={onScrollNode}
+      header={
+        /* 并列子 tab 行，固定在顶部并与其它发现页二级标题对齐 */
+        <MarketSubHeader>
+          <SubTabBar
+            tabs={[
+              { id: "songs", label: "单曲推荐" },
+              { id: "playlists", label: "歌单推荐" },
+            ]}
+            activeId={activeTab}
+            onChange={(id) => setActiveTab(id as "songs" | "playlists")}
+          />
+        </MarketSubHeader>
+      }
+      panes={[
+        {
+          id: "songs",
+          render: ({ isTabActive, scrollRef: songsScrollRef }) => (
+            <RecommendPullPane
+              scrollRef={songsScrollRef}
+              enabled={isTabActive}
+              onRefresh={refreshSongs}
+            >
+              <section className="pt-2.5">
+                {dailyLoading && dailyTracks.length === 0 ? (
+                  <div className="h-60 flex items-center justify-center text-muted-foreground">
+                    <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                  </div>
+                ) : dailyError ? (
+                  <EmptyState
+                    text={dailyError}
+                    action={
+                      <Button size="sm" onClick={loadDailySongs}>
+                        重试
+                      </Button>
+                    }
+                  />
+                ) : (
+                  /* 单曲推荐：不要表头（封面 / 标题 / 播放 / 搜索都是多余的），
+                     列表直接铺满整宽，每行前面带歌曲封面。
+                     externalScrollRef：复用当前子 tab 独立的滚动容器。 */
+                  <MusicPlaylistView
+                    title={dailyShuffled ? "换一批推荐" : "单曲推荐"}
+                    tracks={dailyTracks}
+                    onPlay={dailyOnPlay}
+                    currentTrackId={currentTrackId}
+                    isPlaying={isPlaying}
+                    hideHeader
+                    showTrackCover
+                    noBottomSpacer
+                    externalScrollRef={
+                      songsScrollRef as RefObject<HTMLElement | null>
+                    }
+                  />
+                )}
+              </section>
+            </RecommendPullPane>
+          ),
+        },
+        {
+          id: "playlists",
+          render: ({ isTabActive, scrollRef: playlistsScrollRef }) => (
+            <RecommendPullPane
+              scrollRef={playlistsScrollRef}
+              enabled={isTabActive}
+              onRefresh={refreshPlaylists}
+            >
+              <section className="space-y-4 px-4 pt-4">
+                {playlistsLoading && !recommendPlaylists ? (
+                  <div className="h-60 flex items-center justify-center text-muted-foreground">
+                    <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                  </div>
+                ) : playlistsError ? (
+                  <EmptyState
+                    text="加载失败，请重试"
+                    action={
+                      <Button size="sm" onClick={() => void fetchPlaylists()}>
+                        重试
+                      </Button>
+                    }
+                  />
+                ) : recommendPlaylists && recommendPlaylists.length > 0 ? (
+                  <PlaylistGrid
+                    list={recommendPlaylists}
+                    onClick={(id) => navigate(`/netease-playlist/${id}`)}
+                  />
+                ) : (
+                  <EmptyState />
+                )}
+              </section>
+            </RecommendPullPane>
+          ),
+        },
+      ]}
+    />
   );
 }

@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { throttle } from "@/lib/utils";
 import { useMusicStore } from "@/store/music-store";
 import { useAppStore } from "@/store/app-store";
+import { useXiaoAiStore } from "@/store/xiaoai-store";
 import { useSourceQualityStore } from "@/store/source-quality-store";
 import { useHistoryStore } from "@/store/history-store";
 import { useOfflineStore } from "@/store/offline-store";
@@ -50,6 +51,7 @@ export function useAudioEventHandlers(
 
     const handlers: Record<string, EventListener> = {
       timeupdate: throttle(() => {
+        if (useXiaoAiStore.getState().castEnabled) return;
         if (isSwitchingTrackRef.current) return;
         if (!audio.paused) clearPauseTimer();
 
@@ -66,6 +68,7 @@ export function useAudioEventHandlers(
       },
 
       ended: () => {
+        if (useXiaoAiStore.getState().castEnabled) return;
         syncPositionState(0);
         const state = getMusicState();
 
@@ -80,6 +83,7 @@ export function useAudioEventHandlers(
       },
 
       pause: () => {
+        if (useXiaoAiStore.getState().castEnabled) return;
         syncPositionState(0);
         if (isSwitchingTrackRef.current || audio.ended || audio.error) return;
 

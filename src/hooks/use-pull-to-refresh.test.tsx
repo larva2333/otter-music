@@ -147,4 +147,52 @@ describe("usePullToRefresh 与横滑 / 多选手势互斥", () => {
 
     expect(onRefresh).not.toHaveBeenCalled();
   });
+
+  it("enabled 从 false 恢复为 true 且滚动元素重建后仍可触发刷新", async () => {
+    const onRefresh = vi.fn();
+
+    function SwitchHarness({
+      showAlt,
+      enabled,
+    }: {
+      showAlt: boolean;
+      enabled: boolean;
+    }) {
+      const scrollRef = useRef<HTMLDivElement>(null);
+      const { indicatorRef } = usePullToRefresh(scrollRef, {
+        onRefresh,
+        enabled,
+      });
+      return showAlt ? (
+        <div key="alt" ref={scrollRef} data-testid="alt">
+          alt
+        </div>
+      ) : (
+        <div key="main" ref={scrollRef} data-testid="scroll">
+          <div ref={indicatorRef} data-testid="indicator" />
+        </div>
+      );
+    }
+
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(<SwitchHarness showAlt={false} enabled={true} />);
+    });
+    act(() => {
+      root!.render(<SwitchHarness showAlt={true} enabled={false} />);
+    });
+    act(() => {
+      root!.render(<SwitchHarness showAlt={false} enabled={true} />);
+    });
+
+    const rebuiltScroll = container.querySelector(
+      '[data-testid="scroll"]'
+    ) as HTMLElement;
+    await gesture(rebuiltScroll, [200, 200], [198, 260], [196, 320]);
+
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
 });

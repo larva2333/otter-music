@@ -1,12 +1,21 @@
 import { useEffect, useRef, useState } from "react";
+import type { PluginListenerHandle } from "@capacitor/core";
 import toast from "react-hot-toast";
 import { logger } from "@/lib/logger";
 import { fadeOutAndPause } from "@/lib/audio-fade";
 import { resolveTrackUrl } from "@/lib/audio-resolver";
 import { musicApi } from "@/lib/music-api";
-import { XiaoAi, isXiaoAiSupported } from "@/plugins/xiaoai";
 import {
+  XiaoAi,
+  isCastKeepAliveSupported,
+  isCastTickListenerSupported,
+  isXiaoAiSupported,
+} from "@/plugins/xiaoai";
+import {
+  getCastStreamStatus,
   getConversations,
+  isDirectCastableUrl,
+  isFlacUnsupportedHardware,
   isFlacStreamUrl,
   playByUrl,
   playerGetStatus,
@@ -16,12 +25,17 @@ import {
   playerSetPosition,
   playerSetVolume,
   playerStop,
-  prepareCastUrl,
+  prepareCastStream,
+  shouldUsePlayMusicApi,
   supportsCastStartOffset,
   textToSpeech,
 } from "@/lib/xiaoai/mina-client";
 import { parseVoiceCommand } from "@/lib/xiaoai/voice-commands";
 import { probeStreamUrl } from "@/lib/xiaoai/stream-probe";
+import {
+  startCastAudioKeepAlive,
+  stopCastAudioKeepAlive,
+} from "@/lib/xiaoai/cast-audio-keepalive";
 import { useMusicStore } from "@/store/music-store";
 import { useXiaoAiStore } from "@/store/xiaoai-store";
 import type { MusicTrack } from "@/types/music";
@@ -90,7 +104,10 @@ async function resolveSpeakerCompatibleUrl(
   for (const br of [320, 192, 128]) {
     for (const forceRefresh of [false, true]) {
       try {
-        const res = await resolveTrackUrl(track, br, { forceRefresh });
+        const res = await resolveTrackUrl(track, br, {
+          forceRefresh,
+          skipDownload: true,
+        });
         if (!res.url || isFlacStreamUrl(res.url)) {
           if (!forceRefresh) continue;
           break;
@@ -127,7 +144,9 @@ const INITIAL_SYNC_MAX_POS_MS = 2000;
  */
 const SYNC_POSITION_SLACK_MS = 5000;
 /** 播放中与音箱上报位置的偏差超过该值才校正，避免轮询网络延迟造成歌词抖动 */
-const POSITION_RESYNC_THRESHOLD_SEC = 1.2;
+const POSITION_RESYNC_THRESHOLD_SEC = 0.8;
+/** 音箱暂停时位置偏差超过该值直接精准对齐 */
+const PAUSED_RESYNC_THRESHOLD_SEC = 0.2;
 /** 投放模式下本地进度/歌词的平滑推进步长 */
 const CAST_TICK_MS = 250;
 const VOICE_POLL_INTERVAL_MS = 2500;
@@ -153,6 +172,29 @@ const SPEAKER_VOLUME_STEP = 5;
  * UI 里 0 表示静音：到 0 时暂停播放保证真正无声，再加音量时恢复。
  */
 const SPEAKER_MIN_AUDIBLE_VOLUME = 5;
+/** 原生锁屏保活心跳间隔（穿透 WebView 后台定时器节流） */
+const NATIVE_KEEP_ALIVE_TICK_MS = 2000;
+/** 单次 poll 超过该时长未返回则视作异常挂起，放行下一次心跳重入防死锁 */
+const POLL_INFLIGHT_STALE_MS = 35000;
+/** 原生心跳触发轮询的最小间隔（正常播放 / 起播或曲尾加密） */
+const NATIVE_TICK_MIN_GAP_NORMAL_MS = 2500;
+const NATIVE_TICK_MIN_GAP_FAST_MS = 900;
+
+interface LastCastStreamMeta {
+  viaProxy: boolean;
+  streamId?: string;
+  vpnActive?: boolean;
+  canFallbackDirect: boolean;
+}
+
+function summarizeUrlForLog(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
+  } catch {
+    return url.slice(0, 64);
+  }
+}
 
 export function useXiaoAiCast(
   audioRef: React.RefObject<HTMLAudioElement | null>
@@ -194,6 +236,11 @@ export function useXiaoAiCast(
   /** 已探测过时长的曲目，切歌后需要重新探测，避免沿用上一首时长 */
   const probedDurationTrackRef = useRef<string | undefined>(undefined);
   const prevSpeakerPosMsRef = useRef<number>(-1);
+  /** 上次在 playing 状态下记录 prevSpeakerPosMsRef 的墙钟时间（0 表示无有效持续播放基准） */
+  const prevSpeakerPosAtRef = useRef<number>(0);
+  /** 音箱实际播放位置与系统墙钟的对齐锚点，避免锁屏下 setInterval 节流丢秒 */
+  const speakerAnchorRef = useRef<{ sec: number; atMs: number } | null>(null);
+  const keepAliveActiveRef = useRef(false);
   const ignorePollUntilRef = useRef<number>(0);
   const nearEndRef = useRef(false);
   const lastAutoAdvanceAtRef = useRef(0);
@@ -231,9 +278,23 @@ export function useXiaoAiCast(
   });
   /** 下一次推流强制注册新的代理流地址（卡死重推时避免音箱继续用旧缓冲） */
   const forceNewStreamRef = useRef(false);
+  /** 本次推流的代理/直链元数据，供卡死时探测音箱是否连上手机代理 */
+  const lastCastMetaRef = useRef<LastCastStreamMeta>({
+    viaProxy: false,
+    canFallbackDirect: false,
+  });
+  /** 当前投放会话内已确认手机局域网代理不可达（如 VPN / 跨网段），公网流自动跳过代理 */
+  const proxyUnreachableRef = useRef(false);
+  /** 下一次推流强制绕过手机代理直接推公网直链 */
+  const bypassProxyOnceRef = useRef(false);
+  /** 本次投放会话是否已弹出过代理降级提示，避免重复刷屏 */
+  const proxyFallbackToastShownRef = useRef(false);
+  /** 防止并发触发多次代理健康检查 */
+  const proxyCheckInFlightRef = useRef(false);
 
   const resetStuckRecovery = () => {
     stuckRecoveryRef.current = { nudgedAt: 0, repushCount: 0, gaveUp: false };
+    proxyCheckInFlightRef.current = false;
   };
 
   /** 当前曲目从头重播（不续播旧进度）：清空偏移并把同一 URL 重新推给音箱 */
@@ -249,6 +310,8 @@ export function useXiaoAiCast(
     inFlightPushKeyRef.current = null;
     seenPlayingOnSpeakerRef.current = false;
     prevSpeakerPosMsRef.current = -1;
+    prevSpeakerPosAtRef.current = 0;
+    speakerAnchorRef.current = null;
     nearEndRef.current = false;
     lastAutoAdvanceAtRef.current = Date.now();
     castTimeSyncedRef.current = false;
@@ -268,6 +331,8 @@ export function useXiaoAiCast(
     resetStuckRecovery();
     seenPlayingOnSpeakerRef.current = false;
     prevSpeakerPosMsRef.current = -1;
+    prevSpeakerPosAtRef.current = 0;
+    speakerAnchorRef.current = null;
     nearEndRef.current = false;
     castTimeSyncedRef.current = false;
     nativeSeekTargetMsRef.current = null;
@@ -287,10 +352,131 @@ export function useXiaoAiCast(
   };
 
   /**
+   * 检查代理流是否处于转码中，或因 VPN / 跨网段不可达 / 上游拉流失败而无声：
+   * - "processing"：原生层仍在转码/重封装，调用方应暂缓唤醒和重推，避免打断音箱拉流或重复转码；
+   * - "recovered"：已自动降级为直链重推，或已报告不可恢复错误；
+   * - "ok"：代理无异常，继续走常规唤醒/重推逻辑。
+   */
+  const checkProxyHealthAndRecover = async (
+    deviceId: string
+  ): Promise<"ok" | "processing" | "recovered"> => {
+    const meta = lastCastMetaRef.current;
+    if (!meta.viaProxy || !meta.streamId) return "ok";
+    if (proxyCheckInFlightRef.current) return "ok";
+    proxyCheckInFlightRef.current = true;
+    try {
+      const streamStatus = await getCastStreamStatus(meta.streamId);
+      if (!streamStatus) return "ok";
+      const xiaoai = useXiaoAiStore.getState();
+      if (!xiaoai.castEnabled || xiaoai.selectedDeviceId !== deviceId) {
+        return "recovered";
+      }
+
+      if (streamStatus.durationMs && streamStatus.durationMs > 0) {
+        const ms = useMusicStore.getState();
+        if (ms.duration <= 0) {
+          probedDurationTrackRef.current = ms.queue[ms.currentIndex]?.id;
+          ms.setDuration(streamStatus.durationMs / 1000);
+        }
+      }
+
+      if (
+        streamStatus.processing &&
+        Date.now() - lastPushedAtRef.current < 25_000
+      ) {
+        return "processing";
+      }
+
+      const notReached = streamStatus.exists && streamStatus.requestCount === 0;
+      const upstreamFailed =
+        streamStatus.lastUpstreamStatus >= 400 ||
+        Boolean(streamStatus.lastError);
+      if (!notReached && !upstreamFailed) {
+        return "ok";
+      }
+
+      if (notReached) {
+        proxyUnreachableRef.current = true;
+      }
+
+      if (meta.canFallbackDirect) {
+        logger.warn(
+          "useXiaoAiCast",
+          "Proxy stream failed, falling back to direct URL",
+          {
+            streamId: meta.streamId,
+            notReached,
+            vpnActive: streamStatus.vpnActive,
+            lastUpstreamStatus: streamStatus.lastUpstreamStatus,
+            lastError: streamStatus.lastError,
+          }
+        );
+        if (!proxyFallbackToastShownRef.current) {
+          proxyFallbackToastShownRef.current = true;
+          const reason = notReached
+            ? streamStatus.vpnActive
+              ? "检测到 VPN 可能阻断局域网中转，已自动切换直链投放"
+              : "音箱无法连接手机局域网中转，已自动切换直链投放"
+            : "手机中转拉流失败，已自动切换直链投放";
+          toast(reason, { id: "xiaoai-proxy-fallback" });
+        }
+        await playerStop(deviceId).catch(() => {});
+        const latest = useXiaoAiStore.getState();
+        if (
+          !latest.castEnabled ||
+          latest.selectedDeviceId !== deviceId ||
+          !useMusicStore.getState().isPlaying
+        ) {
+          return "recovered";
+        }
+        awaitingTrackPushRef.current = true;
+        bypassProxyOnceRef.current = true;
+        forceNewStreamRef.current = false;
+        lastPushedKeyRef.current = null;
+        inFlightPushKeyRef.current = null;
+        streamBaseTimeRef.current = 0;
+        prevSpeakerPosMsRef.current = -1;
+        prevSpeakerPosAtRef.current = 0;
+        speakerAnchorRef.current = null;
+        nearEndRef.current = false;
+        castTimeSyncedRef.current = false;
+        nativeSeekTargetMsRef.current = null;
+        nativeSeekSentAtRef.current = 0;
+        resetStuckRecovery();
+        ignorePollUntilRef.current = Date.now() + IGNORE_AFTER_PUSH_MS;
+        setPushSeq((n) => n + 1);
+        return "recovered";
+      }
+
+      const msg = notReached
+        ? streamStatus.vpnActive
+          ? "音箱无法连接手机代理（检测到 VPN 已开启），请关闭 VPN 或设置绕过局域网"
+          : "音箱无法连接手机局域网代理，请确认手机与音箱在同一 Wi-Fi"
+        : `手机代理拉取音频失败 (${streamStatus.lastError || streamStatus.lastUpstreamStatus})`;
+      logger.warn("useXiaoAiCast", msg, {
+        streamId: meta.streamId,
+        vpnActive: streamStatus.vpnActive,
+        lastUpstreamStatus: streamStatus.lastUpstreamStatus,
+        lastError: streamStatus.lastError,
+      });
+      stuckRecoveryRef.current.gaveUp = true;
+      stuckRecoveryRef.current.nudgedAt = Date.now();
+      xiaoai.setLastError(msg);
+      xiaoai.setCastingState("error");
+      toast.error(msg, { id: "xiaoai-proxy-error" });
+      return "recovered";
+    } finally {
+      proxyCheckInFlightRef.current = false;
+    }
+  };
+
+  /**
    * 推流后音箱卡在 paused/stopped 不起播：先 stop 清掉播放器卡住的状态，
    * 再强制换一条新的代理流地址重推一次
    */
   const repushStuckStream = async (deviceId: string) => {
+    const proxyCheck = await checkProxyHealthAndRecover(deviceId);
+    if (proxyCheck !== "ok") return;
     try {
       await playerStop(deviceId);
     } catch {
@@ -309,6 +495,7 @@ export function useXiaoAiCast(
     inFlightPushKeyRef.current = null;
     forceNewStreamRef.current = true;
     prevSpeakerPosMsRef.current = -1;
+    prevSpeakerPosAtRef.current = 0;
     nearEndRef.current = false;
     castTimeSyncedRef.current = false;
     nativeSeekTargetMsRef.current = null;
@@ -316,6 +503,22 @@ export function useXiaoAiCast(
     ignorePollUntilRef.current = Date.now() + IGNORE_AFTER_PUSH_MS;
     setPushSeq((n) => n + 1);
   };
+
+  // 0.3 切换设备或调整「手机中转全部音频」时重置本轮代理不可达缓存
+  const prevProxyAllRef = useRef(proxyAllStreams);
+  const prevCastDeviceForResetRef = useRef<string | null>(selectedDeviceId);
+  useEffect(() => {
+    if (
+      prevProxyAllRef.current !== proxyAllStreams ||
+      prevCastDeviceForResetRef.current !== selectedDeviceId
+    ) {
+      prevProxyAllRef.current = proxyAllStreams;
+      prevCastDeviceForResetRef.current = selectedDeviceId;
+      proxyUnreachableRef.current = false;
+      bypassProxyOnceRef.current = false;
+      proxyFallbackToastShownRef.current = false;
+    }
+  }, [proxyAllStreams, selectedDeviceId]);
 
   // 0.5 切歌过渡期：手动切歌同样会经过「旧曲停止 → 新曲取链 → 推流」的空档，
   // 这期间音箱上报的还是旧曲状态，先冻结轮询的进度同步与播完判定，
@@ -329,6 +532,7 @@ export function useXiaoAiCast(
     resetStuckRecovery();
     castTimeSyncedRef.current = false;
     prevSpeakerPosMsRef.current = -1;
+    prevSpeakerPosAtRef.current = 0;
     nearEndRef.current = false;
     streamBaseTimeRef.current = 0;
     nativeSeekTargetMsRef.current = null;
@@ -367,6 +571,8 @@ export function useXiaoAiCast(
     const restartFromStart = restartFromStartRef.current;
     const forceNewStream = forceNewStreamRef.current;
     forceNewStreamRef.current = false;
+    const bypassProxyRequested = bypassProxyOnceRef.current;
+    bypassProxyOnceRef.current = false;
     // 本机播放时 store 的 currentAudioTime 被 timeupdate 节流（最多滞后 1s）；
     // 来回投放/切回本机会把这 1s 一段段累积成进度不同步，取音频元素实时进度更准
     const localAudioEl = audioRef.current;
@@ -392,6 +598,8 @@ export function useXiaoAiCast(
     isPushingRef.current = true;
     seenPlayingOnSpeakerRef.current = false;
     prevSpeakerPosMsRef.current = -1;
+    prevSpeakerPosAtRef.current = 0;
+    speakerAnchorRef.current = null;
     nearEndRef.current = false;
     castTimeSyncedRef.current = false;
     nativeSeekTargetMsRef.current = null;
@@ -401,42 +609,63 @@ export function useXiaoAiCast(
 
     let cancelled = false;
 
-    const probeMetadataDuration = (url: string) => {
+    const probeMetadataDuration = (url: string, fallbackUrl?: string) => {
       if (
         probedDurationTrackRef.current === currentTrackId &&
         useMusicStore.getState().duration > 0
       )
         return;
       if (typeof Audio === "undefined") return;
-      const probe = new Audio();
-      probe.preload = "metadata";
-      probe.muted = true;
-      let cleaned = false;
-      const cleanup = () => {
-        if (cleaned) return;
-        cleaned = true;
-        probe.onloadedmetadata = null;
-        probe.onerror = null;
-        probe.src = "";
+      const runProbe = (targetUrl: string, allowFallback: boolean) => {
+        const probe = new Audio();
+        probe.preload = "metadata";
+        probe.muted = true;
+        let cleaned = false;
+        const cleanup = () => {
+          if (cleaned) return;
+          cleaned = true;
+          probe.onloadedmetadata = null;
+          probe.onerror = null;
+          probe.src = "";
+        };
+        const timer = window.setTimeout(() => {
+          cleanup();
+          if (
+            allowFallback &&
+            !cancelled &&
+            fallbackUrl &&
+            fallbackUrl !== targetUrl
+          ) {
+            runProbe(fallbackUrl, false);
+          }
+        }, 10000);
+        probe.onloadedmetadata = () => {
+          window.clearTimeout(timer);
+          if (
+            !cancelled &&
+            Number.isFinite(probe.duration) &&
+            probe.duration > 0
+          ) {
+            probedDurationTrackRef.current = currentTrackId;
+            useMusicStore.getState().setDuration(probe.duration);
+          }
+          cleanup();
+        };
+        probe.onerror = () => {
+          window.clearTimeout(timer);
+          cleanup();
+          if (
+            allowFallback &&
+            !cancelled &&
+            fallbackUrl &&
+            fallbackUrl !== targetUrl
+          ) {
+            runProbe(fallbackUrl, false);
+          }
+        };
+        probe.src = targetUrl;
       };
-      const timer = window.setTimeout(cleanup, 6000);
-      probe.onloadedmetadata = () => {
-        window.clearTimeout(timer);
-        if (
-          !cancelled &&
-          Number.isFinite(probe.duration) &&
-          probe.duration > 0
-        ) {
-          probedDurationTrackRef.current = currentTrackId;
-          useMusicStore.getState().setDuration(probe.duration);
-        }
-        cleanup();
-      };
-      probe.onerror = () => {
-        window.clearTimeout(timer);
-        cleanup();
-      };
-      probe.src = url;
+      runProbe(url, true);
     };
 
     const pushToSpeaker = async () => {
@@ -466,15 +695,29 @@ export function useXiaoAiCast(
         lastSpeakerAudioUrlRef.current = speakerAudioUrl;
         lastSpeakerTrackIdRef.current = currentTrackId;
 
-        probeMetadataDuration(speakerAudioUrl);
+        probeMetadataDuration(speakerAudioUrl, currentAudioUrl);
         const totalSec = useMusicStore.getState().duration || 0;
-        // 只有 MP3 能安全用代理字节偏移续播；M4A/FLAC 从中间字节切开缺文件头无法解码。
-        // 这些格式改为推完整流（从 0 起），起播后再发音箱原生跳转，
-        // 本地时钟以音箱上报的实际位置为准，避免进度/歌词与声音错位。
+        const transcodeFlac =
+          isFlacStreamUrl(speakerAudioUrl, activeTrack?.audioFormat) &&
+          isFlacUnsupportedHardware(
+            activeDevice?.hardware,
+            store.compatibilityMap[selectedDeviceId]
+          );
+        const canFallbackDirect =
+          !transcodeFlac && isDirectCastableUrl(speakerAudioUrl);
+        const bypassProxy =
+          (bypassProxyRequested || proxyUnreachableRef.current) &&
+          canFallbackDirect;
+        // MP3/M4A 以及转码后的 FLAC 均可安全按起点偏移续播；代理不可达走直链时从 0 起播再原生跳转
         const useProxyOffset =
+          !bypassProxy &&
           shouldResumeAtTime &&
           totalSec > 10 &&
-          supportsCastStartOffset(speakerAudioUrl, activeTrack?.audioFormat);
+          supportsCastStartOffset(
+            speakerAudioUrl,
+            activeTrack?.audioFormat,
+            transcodeFlac
+          );
         const startRatio = useProxyOffset
           ? Math.min(0.98, Math.max(0, prePushTime / totalSec))
           : 0;
@@ -485,14 +728,42 @@ export function useXiaoAiCast(
             : null;
         nativeSeekSentAtRef.current = 0;
         // 从头重播/卡死重推时强制注册新的代理流地址：URL 变了音箱才会真的重载，而不是继续旧缓冲
-        const castUrl = await prepareCastUrl(
+        const prepared = await prepareCastStream(
           speakerAudioUrl,
           proxyAllStreams,
-          startRatio,
-          restartFromStart || forceNewStream,
-          useProxyOffset ? Math.round(prePushTime * 1000) : undefined
+          {
+            startRatio,
+            forceNewStream:
+              !bypassProxy && (restartFromStart || forceNewStream),
+            startTimeMs: useProxyOffset
+              ? Math.round(prePushTime * 1000)
+              : undefined,
+            bypassProxy,
+            transcodeFlac,
+          }
         );
         if (cancelled) return;
+        const castUrl = prepared.url;
+        lastCastMetaRef.current = {
+          viaProxy: prepared.viaProxy,
+          streamId: prepared.streamId,
+          vpnActive: prepared.vpnActive,
+          canFallbackDirect,
+        };
+        const useMusicApi = shouldUsePlayMusicApi(
+          activeDevice?.hardware,
+          store.compatibilityMap[selectedDeviceId]
+        );
+        logger.info("useXiaoAiCast", "Pushing stream to XiaoAi", {
+          deviceId: selectedDeviceId,
+          hardware: activeDevice?.hardware ?? "",
+          useMusicApi,
+          viaProxy: prepared.viaProxy,
+          vpnActive: Boolean(prepared.vpnActive),
+          bypassProxy,
+          startRatio,
+          target: summarizeUrlForLog(castUrl),
+        });
 
         const isVoicePreempt = Date.now() < voicePreemptUntilRef.current;
         if (isVoicePreempt) {
@@ -550,6 +821,9 @@ export function useXiaoAiCast(
         useXiaoAiStore.getState().setCastingState("playing");
         const musicStore = useMusicStore.getState();
         musicStore.setAudioCurrentTime(shouldResumeAtTime ? prePushTime : 0);
+        // 推流本身触发的播放态同步，提前更新 prevIsPlayingRef，
+        // 防止紧随其后的 Section 2 effect 误判为「用户刚恢复播放且未起播」而把同一首歌再推第二遍
+        prevIsPlayingRef.current = true;
         musicStore.setIsPlaying(true);
 
         // 音量在 0（静音）时切到新曲也保持无声：推送后立即暂停，等音量加回再恢复
@@ -606,6 +880,9 @@ export function useXiaoAiCast(
 
     if (!castEnabled || !selectedDeviceId) return;
     if (prevPlaying === isPlaying) return;
+    // 暂停或恢复播放后清空墙钟推算基准，防止把暂停时长算作持续播放进度误判播完
+    prevSpeakerPosAtRef.current = 0;
+    speakerAnchorRef.current = null;
     if (isPushingRef.current) return;
 
     const syncPlayState = async () => {
@@ -631,9 +908,14 @@ export function useXiaoAiCast(
               );
             }
           }
+          const recentlyPushedCurrentTrack =
+            lastPushedTrackIdRef.current === currentTrackId &&
+            Boolean(lastPushedKeyRef.current) &&
+            Date.now() - lastPushedAtRef.current < 15_000;
           const staleOrNeverPlayed =
-            !seenPlayingOnSpeakerRef.current ||
-            Date.now() - lastPushedAtRef.current > 10 * 60 * 1000;
+            !recentlyPushedCurrentTrack &&
+            (!seenPlayingOnSpeakerRef.current ||
+              Date.now() - lastPushedAtRef.current > 10 * 60 * 1000);
           if (staleOrNeverPlayed) {
             lastPushedKeyRef.current = null;
             inFlightPushKeyRef.current = null;
@@ -688,10 +970,30 @@ export function useXiaoAiCast(
       (d) => d.deviceID === selectedDeviceId
     );
 
-    // 代理字节偏移仅对 MP3 安全（见 supportsCastStartOffset）；
-    // 其他格式走原生 player_set_position，本地进度由轮询向音箱实际位置对齐
+    const activeTrack =
+      liveMusic.currentIndex >= 0
+        ? liveMusic.queue[liveMusic.currentIndex]
+        : undefined;
+    const transcodeFlac =
+      Boolean(speakerUrl) &&
+      isFlacStreamUrl(speakerUrl, activeTrack?.audioFormat) &&
+      isFlacUnsupportedHardware(
+        activeDevice?.hardware,
+        store.compatibilityMap[selectedDeviceId]
+      );
+
+    // 代理偏移对 MP3/M4A 及转码后的 FLAC 安全（见 supportsCastStartOffset）；
+    // 代理已确认不可达或其他格式时，直接走原生 player_set_position
+    const canFallbackDirect = !transcodeFlac && isDirectCastableUrl(speakerUrl);
     const canUseOffset =
-      !!speakerUrl && totalSec > 10 && supportsCastStartOffset(speakerUrl);
+      !!speakerUrl &&
+      totalSec > 10 &&
+      !(proxyUnreachableRef.current && canFallbackDirect) &&
+      supportsCastStartOffset(
+        speakerUrl,
+        activeTrack?.audioFormat,
+        transcodeFlac
+      );
 
     if (speakerUrl && totalSec > 10 && canUseOffset) {
       const ratio = Math.min(0.98, Math.max(0, targetSec / totalSec));
@@ -700,6 +1002,8 @@ export function useXiaoAiCast(
       lastPushedAtRef.current = Date.now();
       seenPlayingOnSpeakerRef.current = false;
       prevSpeakerPosMsRef.current = -1;
+      prevSpeakerPosAtRef.current = 0;
+      speakerAnchorRef.current = null;
       nearEndRef.current = false;
       castTimeSyncedRef.current = false;
       nativeSeekTargetMsRef.current = null;
@@ -707,16 +1011,25 @@ export function useXiaoAiCast(
       ignorePollUntilRef.current = Date.now() + IGNORE_AFTER_PUSH_MS;
       void (async () => {
         try {
-          const castUrl = await prepareCastUrl(
+          const prepared = await prepareCastStream(
             speakerUrl,
             proxyAllStreams,
-            ratio,
-            false,
-            Math.round(targetSec * 1000)
+            {
+              startRatio: ratio,
+              forceNewStream: false,
+              startTimeMs: Math.round(targetSec * 1000),
+              transcodeFlac,
+            }
           );
+          lastCastMetaRef.current = {
+            viaProxy: prepared.viaProxy,
+            streamId: prepared.streamId,
+            vpnActive: prepared.vpnActive,
+            canFallbackDirect,
+          };
           await playByUrl(
             selectedDeviceId,
-            castUrl,
+            prepared.url,
             activeDevice?.hardware,
             useXiaoAiStore.getState().compatibilityMap[selectedDeviceId]
           );
@@ -746,6 +1059,8 @@ export function useXiaoAiCast(
     nativeSeekTargetMsRef.current = null;
     nativeSeekSentAtRef.current = 0;
     prevSpeakerPosMsRef.current = -1;
+    prevSpeakerPosAtRef.current = 0;
+    speakerAnchorRef.current = null;
     void playerSetPosition(
       selectedDeviceId,
       Math.round(targetSec * 1000)
@@ -788,11 +1103,17 @@ export function useXiaoAiCast(
         volumeSendTimerRef.current = null;
       }
       prevSpeakerPosMsRef.current = -1;
+      prevSpeakerPosAtRef.current = 0;
+      speakerAnchorRef.current = null;
       nearEndRef.current = false;
       ignorePollUntilRef.current = 0;
       awaitingTrackPushRef.current = false;
       resetStuckRecovery();
       forceNewStreamRef.current = false;
+      lastCastMetaRef.current = { viaProxy: false, canFallbackDirect: false };
+      proxyUnreachableRef.current = false;
+      bypassProxyOnceRef.current = false;
+      proxyFallbackToastShownRef.current = false;
       if (prevDevice) {
         void playerPause(prevDevice).catch(() => {});
       }
@@ -819,6 +1140,10 @@ export function useXiaoAiCast(
 
     let stopped = false;
     let timer: number | undefined;
+    let pollInFlight = false;
+    let pollStartedAt = 0;
+    let lastPollCompletedAt = 0;
+    let castTickHandle: PluginListenerHandle | null = null;
 
     const poll = async () => {
       try {
@@ -862,8 +1187,19 @@ export function useXiaoAiCast(
           posMs >= 0 && posMs <= elapsedSincePushMs + SYNC_POSITION_SLACK_MS;
 
         const prevPosMs = prevSpeakerPosMsRef.current;
+        const prevPosAt = prevSpeakerPosAtRef.current;
         const prevSpeakerSec =
           prevPosMs >= 0 ? streamBaseTimeRef.current + prevPosMs / 1000 : -1;
+        // 锁屏/网络抖动导致轮询间隔拉长并错过曲尾 8s 窗口时，用上次 playing 观测
+        // 加上墙钟持续播放时间推算是否已播过曲尾，避免回跳或停在 paused 被漏判
+        const expectedSpeakerSec =
+          prevSpeakerSec >= 0 && prevPosAt > 0
+            ? prevSpeakerSec + Math.max(0, (now - prevPosAt) / 1000)
+            : prevSpeakerSec;
+        const reachedTrackTail =
+          totalSec > 0 &&
+          (prevSpeakerSec >= totalSec - 8 ||
+            expectedSpeakerSec >= totalSec - 5);
 
         // 音箱固件重载/自循环当前流时不会可靠上报 stopped，可能先短暂上报
         // paused/position=0，或直接以 position 从曲尾跳回 0 继续播。
@@ -874,8 +1210,7 @@ export function useXiaoAiCast(
         const speakerRewound =
           posMs >= 0 &&
           prevPosMs >= 0 &&
-          totalSec > 0 &&
-          prevSpeakerSec >= totalSec - 8 &&
+          reachedTrackTail &&
           posMs < prevPosMs - 1000 &&
           (prevPosMs - posMs > 5000 || posMs < 1500);
 
@@ -919,10 +1254,18 @@ export function useXiaoAiCast(
                 return;
               }
               // 推流后音箱一直没起播（常见于音箱此前处于 paused，
-              // play_music 只换了曲目没恢复播放）：先补发一次 play 唤醒
+              // play_music 只换了曲目没恢复播放）：先检查代理是否不可达，再补发一次 play 唤醒
               const stuck = stuckRecoveryRef.current;
-              if (stuck.nudgedAt === 0) {
+              if (!stuck.gaveUp && stuck.nudgedAt === 0) {
                 if (elapsedSincePushMs > STUCK_PAUSED_NUDGE_MS) {
+                  const proxyCheck =
+                    await checkProxyHealthAndRecover(selectedDeviceId);
+                  if (proxyCheck !== "ok") {
+                    return;
+                  }
+                  if (stopped || !useXiaoAiStore.getState().castEnabled) {
+                    return;
+                  }
                   stuck.nudgedAt = now;
                   logger.info(
                     "useXiaoAiCast",
@@ -930,7 +1273,10 @@ export function useXiaoAiCast(
                   );
                   void playerPlay(selectedDeviceId).catch(() => {});
                 }
-              } else if (now - stuck.nudgedAt > STUCK_PAUSED_REPUSH_MS) {
+              } else if (
+                !stuck.gaveUp &&
+                now - stuck.nudgedAt > STUCK_PAUSED_REPUSH_MS
+              ) {
                 if (stuck.repushCount < MAX_STUCK_REPUSH) {
                   stuck.repushCount += 1;
                   stuck.nudgedAt = now;
@@ -948,10 +1294,40 @@ export function useXiaoAiCast(
                 }
               }
             }
-            if (status.status === 2) xiaoai.setCastingState("paused");
+            if (status.status === 2) {
+              prevSpeakerPosAtRef.current = 0;
+              if (
+                !stuckRecoveryRef.current.gaveUp ||
+                xiaoai.castingState !== "error"
+              ) {
+                xiaoai.setCastingState("paused");
+              }
+            }
             return;
           }
           if (posMs < 0) return;
+
+          // 音箱已报告 status=1 但 positionMs 一直停在 0 缓冲：若走了手机代理且音箱根本连不上代理，
+          // 不必等到 15s 超时才发现，2s 后立刻探测并降级直链或报错
+          if (
+            posMs < INITIAL_SYNC_MIN_POS_MS &&
+            elapsedSincePushMs > STUCK_PAUSED_NUDGE_MS &&
+            musicState.isPlaying &&
+            !xiaoai.speakerMuted &&
+            !xiaoai.speakerPausedByMute &&
+            !stuckRecoveryRef.current.gaveUp &&
+            stuckRecoveryRef.current.nudgedAt === 0 &&
+            lastCastMetaRef.current.viaProxy
+          ) {
+            const proxyCheck =
+              await checkProxyHealthAndRecover(selectedDeviceId);
+            if (proxyCheck !== "ok") {
+              return;
+            }
+            if (stopped || !useXiaoAiStore.getState().castEnabled) {
+              return;
+            }
+          }
 
           // 同步阶段同样要识别「播完后的重播」：裁剪流播完固件会从流开头重播，
           // 此时位置又回到开头附近，若把它当正常起播接受，就会回到拖拽位置再播一遍
@@ -975,6 +1351,7 @@ export function useXiaoAiCast(
           // 同步阶段持续记录可信的播放位置，供上面的回跳判定使用
           if (looksLikeCurrentStream && posMs >= INITIAL_SYNC_MIN_POS_MS) {
             prevSpeakerPosMsRef.current = posMs;
+            prevSpeakerPosAtRef.current = now;
           }
 
           const seekTarget = nativeSeekTargetMsRef.current;
@@ -1014,12 +1391,33 @@ export function useXiaoAiCast(
 
           castTimeSyncedRef.current = true;
           prevSpeakerPosMsRef.current = posMs;
+          prevSpeakerPosAtRef.current = now;
+          speakerAnchorRef.current =
+            speakerSec >= 0 ? { sec: speakerSec, atMs: now } : null;
           seenPlayingOnSpeakerRef.current = true;
           nearEndRef.current = totalSec > 0 && speakerSec >= totalSec - 5;
           if (
             Math.abs(speakerSec - musicState.currentAudioTime) > syncThreshold
           ) {
             musicState.setAudioCurrentTime(speakerSec);
+          }
+          if (
+            musicState.duration <= 0 &&
+            lastCastMetaRef.current.viaProxy &&
+            lastCastMetaRef.current.streamId
+          ) {
+            void getCastStreamStatus(lastCastMetaRef.current.streamId).then(
+              (st) => {
+                if (st?.durationMs && st.durationMs > 0) {
+                  const live = useMusicStore.getState();
+                  if (live.duration <= 0) {
+                    probedDurationTrackRef.current =
+                      live.queue[live.currentIndex]?.id;
+                    live.setDuration(st.durationMs / 1000);
+                  }
+                }
+              }
+            );
           }
           xiaoai.setCastingState("playing");
           return;
@@ -1034,11 +1432,20 @@ export function useXiaoAiCast(
           // 只有正在播放时的位置才作为「曲尾回跳」基准；暂停/重载瞬间的 0 不覆盖
           if (status.status === 1) {
             prevSpeakerPosMsRef.current = posMs;
+            prevSpeakerPosAtRef.current = now;
+            if (speakerSec >= 0) {
+              speakerAnchorRef.current = { sec: speakerSec, atMs: now };
+            }
+          } else {
+            speakerAnchorRef.current = null;
           }
+          const resyncThreshold =
+            status.status === 2 && posMs > 0
+              ? PAUSED_RESYNC_THRESHOLD_SEC
+              : POSITION_RESYNC_THRESHOLD_SEC;
           if (
             speakerSec >= 0 &&
-            Math.abs(speakerSec - musicState.currentAudioTime) >
-              POSITION_RESYNC_THRESHOLD_SEC
+            Math.abs(speakerSec - musicState.currentAudioTime) > resyncThreshold
           ) {
             musicState.setAudioCurrentTime(speakerSec);
           }
@@ -1057,18 +1464,54 @@ export function useXiaoAiCast(
           seenPlayingOnSpeakerRef.current = true;
           xiaoai.setCastingState("playing");
         } else if (status.status === 2) {
+          const canTreatPausedAsEnded =
+            seenPlayingOnSpeakerRef.current &&
+            !isPushingRef.current &&
+            elapsedSincePushMs > AUTO_NEXT_GRACE_MS &&
+            musicState.isPlaying &&
+            !xiaoai.speakerMuted &&
+            !xiaoai.speakerPausedByMute &&
+            totalSec > 0;
+          const pausedAtTrackEnd =
+            canTreatPausedAsEnded &&
+            (speakerSec >= totalSec - 3 ||
+              (prevPosAt > 0 &&
+                expectedSpeakerSec >= totalSec - 5 &&
+                posMs >= 0 &&
+                posMs <= 1500));
+          if (pausedAtTrackEnd) {
+            handleSpeakerTrackEnded();
+            return;
+          }
+          prevSpeakerPosAtRef.current = 0;
+          speakerAnchorRef.current = null;
           xiaoai.setCastingState("paused");
         } else if (
           status.status === 0 &&
           seenPlayingOnSpeakerRef.current &&
           !isPushingRef.current &&
-          Date.now() - lastPushedAtRef.current > AUTO_NEXT_GRACE_MS &&
+          elapsedSincePushMs > AUTO_NEXT_GRACE_MS &&
           musicState.isPlaying
         ) {
           handleSpeakerTrackEnded();
         }
       } catch (err) {
         logger.warn("useXiaoAiCast", "Poll speaker status failed", err);
+      }
+    };
+
+    const runPoll = async () => {
+      const now = Date.now();
+      if (pollInFlight && now - pollStartedAt < POLL_INFLIGHT_STALE_MS) {
+        return;
+      }
+      pollInFlight = true;
+      pollStartedAt = now;
+      try {
+        await poll();
+      } finally {
+        pollInFlight = false;
+        lastPollCompletedAt = Date.now();
       }
     };
 
@@ -1080,15 +1523,71 @@ export function useXiaoAiCast(
           ? NEAR_END_POLL_INTERVAL_MS
           : STATUS_POLL_INTERVAL_MS;
       timer = window.setTimeout(() => {
-        void poll().finally(scheduleNext);
+        void runPoll().finally(scheduleNext);
       }, interval);
     };
+
+    if (isCastTickListenerSupported()) {
+      void XiaoAi.addListener("castTick", () => {
+        if (stopped) return;
+        const now = Date.now();
+        // 锁屏状态下前端 setInterval 可能被节流；借原生 castTick 同步本地锚点时间防止落后
+        const anchor = speakerAnchorRef.current;
+        if (castTimeSyncedRef.current && anchor) {
+          const ms = useMusicStore.getState();
+          if (
+            ms.isPlaying &&
+            useXiaoAiStore.getState().castingState === "playing" &&
+            !ms.isLoading
+          ) {
+            const expected =
+              anchor.sec + Math.max(0, (now - anchor.atMs) / 1000);
+            const clamped =
+              ms.duration > 0 ? Math.min(ms.duration, expected) : expected;
+            if (Math.abs(clamped - ms.currentAudioTime) > 0.4) {
+              ms.setAudioCurrentTime(clamped);
+            }
+          }
+        }
+        const minGap =
+          !castTimeSyncedRef.current || nearEndRef.current
+            ? NATIVE_TICK_MIN_GAP_FAST_MS
+            : NATIVE_TICK_MIN_GAP_NORMAL_MS;
+        if (
+          now - lastPollCompletedAt >= minGap ||
+          (pollInFlight && now - pollStartedAt >= POLL_INFLIGHT_STALE_MS)
+        ) {
+          void runPoll();
+        }
+      })
+        .then((handle) => {
+          if (stopped) {
+            void handle.remove();
+            return;
+          }
+          castTickHandle = handle;
+        })
+        .catch(() => {});
+    }
+
+    const handleVisibilityChange = () => {
+      if (stopped || document.visibilityState !== "visible") return;
+      if (Date.now() - lastPollCompletedAt >= 500) {
+        void runPoll();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
 
     scheduleNext();
 
     return () => {
       stopped = true;
       if (timer !== undefined) window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      if (castTickHandle) {
+        void castTickHandle.remove();
+        castTickHandle = null;
+      }
     };
   }, [castEnabled, selectedDeviceId, pollResetSeq]);
 
@@ -1101,12 +1600,15 @@ export function useXiaoAiCast(
     let lastTick = Date.now();
     const timer = setInterval(() => {
       const now = Date.now();
-      const dt = Math.min(2, Math.max(0, (now - lastTick) / 1000));
+      const dt = Math.min(15, Math.max(0, (now - lastTick) / 1000));
       lastTick = now;
 
       if (!castTimeSyncedRef.current) return;
       const ms = useMusicStore.getState();
-      const next = ms.currentAudioTime + dt;
+      const anchor = speakerAnchorRef.current;
+      const next = anchor
+        ? anchor.sec + Math.max(0, (now - anchor.atMs) / 1000)
+        : ms.currentAudioTime + dt;
       if (ms.duration > 0 && next >= ms.duration) {
         ms.setAudioCurrentTime(ms.duration);
         return;
@@ -1123,6 +1625,34 @@ export function useXiaoAiCast(
     if (!isXiaoAiSupported()) return;
     void XiaoAi.setVolumeKeyCapture({ enabled: castEnabled }).catch(() => {});
   }, [castEnabled]);
+
+  // 4.7 投放播放期间开启原生锁屏保活（WakeLock + WifiLock + WebView 渲染器优先级 + 原生心跳 tick）
+  // 以及 WebAudio 超低幅值保活信号，避免 Chromium 后台 60s 冻结页面导致播完不能切下一首
+  useEffect(() => {
+    const shouldKeepAlive =
+      castEnabled && Boolean(selectedDeviceId) && isPlaying;
+    if (shouldKeepAlive) {
+      startCastAudioKeepAlive();
+    } else {
+      stopCastAudioKeepAlive();
+    }
+    if (!isCastKeepAliveSupported()) return;
+    if (keepAliveActiveRef.current === shouldKeepAlive) return;
+    keepAliveActiveRef.current = shouldKeepAlive;
+    void XiaoAi.setCastKeepAlive({
+      enabled: shouldKeepAlive,
+      intervalMs: NATIVE_KEEP_ALIVE_TICK_MS,
+    }).catch(() => {});
+  }, [castEnabled, selectedDeviceId, isPlaying]);
+
+  useEffect(() => {
+    return () => {
+      stopCastAudioKeepAlive();
+      if (!keepAliveActiveRef.current || !isCastKeepAliveSupported()) return;
+      keepAliveActiveRef.current = false;
+      void XiaoAi.setCastKeepAlive({ enabled: false }).catch(() => {});
+    };
+  }, []);
 
   useEffect(() => {
     const handleCastVolumeKey = (event: Event) => {
@@ -1224,15 +1754,25 @@ export function useXiaoAiCast(
 
       logger.info("useXiaoAiCast", `Voice command received: ${queryText}`, cmd);
       const ms = useMusicStore.getState();
+      const xiaoai = useXiaoAiStore.getState();
+
+      const ensureVoiceCast = () => {
+        if (!xiaoai.castEnabled && ms.queue.length > 0) {
+          xiaoai.setCastEnabled(true);
+          ms.incrementUrlRecoveryKey();
+        }
+      };
 
       switch (cmd.type) {
         case "next":
           if (ms.queue.length > 0) {
+            ensureVoiceCast();
             ms.setCurrentIndexAndPlay((ms.currentIndex + 1) % ms.queue.length);
           }
           break;
         case "prev":
           if (ms.queue.length > 0) {
+            ensureVoiceCast();
             ms.setCurrentIndexAndPlay(
               (ms.currentIndex - 1 + ms.queue.length) % ms.queue.length
             );
@@ -1240,9 +1780,18 @@ export function useXiaoAiCast(
           break;
         case "pause":
           ms.setIsPlaying(false);
+          if (!xiaoai.castEnabled) {
+            await playerPause(selectedDeviceId).catch(() => {});
+          }
           break;
         case "resume":
-          ms.setIsPlaying(true);
+          if (ms.queue.length > 0) {
+            ensureVoiceCast();
+            ms.setUserGesture();
+            ms.setIsPlaying(true);
+          } else {
+            await playerPlay(selectedDeviceId).catch(() => {});
+          }
           break;
         case "stop":
           ms.setIsPlaying(false);

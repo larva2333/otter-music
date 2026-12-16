@@ -5,9 +5,11 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.webkit.WebView;
 import androidx.core.content.FileProvider;
 
 import java.io.File;
@@ -40,6 +42,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 import fi.iki.elonen.NanoHTTPD;
 
@@ -58,11 +63,24 @@ public class XiaoAiPlugin extends Plugin {
     private static final String SDK_VERSION = "3.8.6";
     private static final String HEX_CHARS = "0123456789abcdef";
     private static final SecureRandom RANDOM = new SecureRandom();
+    private static final long CAST_WAKE_LOCK_TIMEOUT_MS = 60 * 60 * 1000L;
+    private static final long CAST_WAKE_LOCK_RENEW_INTERVAL_MS = 15 * 60 * 1000L;
+    private static final int DEFAULT_KEEP_ALIVE_INTERVAL_MS = 2000;
+    private static final int MIN_KEEP_ALIVE_INTERVAL_MS = 500;
+    private static final int MAX_KEEP_ALIVE_INTERVAL_MS = 10000;
 
     private final ExecutorService executor = Executors.newCachedThreadPool();
+    private final ScheduledExecutorService castKeepAliveScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "XiaoAiCastKeepAlive");
+        t.setDaemon(true);
+        return t;
+    });
+    private ScheduledFuture<?> castKeepAliveTask;
     private CastProxyServer castProxyServer;
     private PowerManager.WakeLock castWakeLock;
     private WifiManager.WifiLock castWifiLock;
+    private volatile boolean castKeepAliveActive = false;
+    private long lastWakeLockAcquireAtMs = 0L;
     /** 投放期间是否由原生层拦截手机音量键转去调音箱音量（由网页层同步） */
     private static volatile boolean volumeKeyCaptureEnabled = false;
 
@@ -75,6 +93,16 @@ public class XiaoAiPlugin extends Plugin {
         JSObject data = call.getData();
         boolean enabled = data != null && data.optBoolean("enabled", false);
         volumeKeyCaptureEnabled = enabled;
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setCastKeepAlive(PluginCall call) {
+        JSObject data = call.getData();
+        boolean enabled = data != null && data.optBoolean("enabled", false);
+        int rawInterval = data != null ? data.optInt("intervalMs", DEFAULT_KEEP_ALIVE_INTERVAL_MS) : DEFAULT_KEEP_ALIVE_INTERVAL_MS;
+        int intervalMs = Math.max(MIN_KEEP_ALIVE_INTERVAL_MS, Math.min(MAX_KEEP_ALIVE_INTERVAL_MS, rawInterval));
+        setCastKeepAliveInternal(enabled, intervalMs);
         call.resolve();
     }
 
@@ -806,6 +834,19 @@ public class XiaoAiPlugin extends Plugin {
             call.reject("url is required");
             return;
         }
+        try {
+            String host = Uri.parse(urlStr).getHost();
+            if ("localhost".equalsIgnoreCase(host)
+                    || "127.0.0.1".equals(host)
+                    || "::1".equals(host)) {
+                JSObject res = new JSObject();
+                res.put("ok", true);
+                res.put("status", 200);
+                call.resolve(res);
+                return;
+            }
+        } catch (Exception ignored) {
+        }
         executor.execute(() -> {
             HttpURLConnection conn = null;
             try {
@@ -848,6 +889,8 @@ public class XiaoAiPlugin extends Plugin {
         double startRatio = startRatioObj != null ? startRatioObj : 0.0;
         Double startTimeObj = call.getDouble("startTimeMs", -1.0);
         double startTimeMs = startTimeObj != null ? startTimeObj : -1.0;
+        Boolean transcodeFlacObj = call.getBoolean("transcodeFlac", false);
+        boolean transcodeFlac = Boolean.TRUE.equals(transcodeFlacObj);
         JSObject headersObj = call.getObject("headers");
         Map<String, String> headers = new HashMap<>();
         if (headersObj != null) {
@@ -868,25 +911,98 @@ public class XiaoAiPlugin extends Plugin {
                 return;
             }
             int port = ensureCastProxyStarted();
-            String token = castProxyServer.registerTarget(url, headers, mimeType, startRatio, startTimeMs);
-            String ext = CastProxyServer.guessExtension(url, mimeType);
+            String token = castProxyServer.registerTarget(url, headers, mimeType, startRatio, startTimeMs, transcodeFlac);
+            String ext = CastProxyServer.guessExtension(url, mimeType, transcodeFlac);
             String proxyUrl = "http://" + lanIp + ":" + port + "/cast/" + token + ext;
 
             JSObject res = new JSObject();
             res.put("proxyUrl", proxyUrl);
             res.put("lanIp", lanIp);
             res.put("port", port);
+            res.put("streamId", token);
+            res.put("vpnActive", CastProxyServer.isVpnActive(getContext()));
             call.resolve(res);
         } catch (IOException e) {
             call.reject("Failed to register cast stream: " + e.getMessage(), e);
         }
     }
 
+    /**
+     * 查询指定代理流的请求命中与上游状态，用于判断音箱是否连得上手机代理（VPN / 跨网段排查）
+     */
+    @PluginMethod
+    public void getCastStreamStatus(PluginCall call) {
+        String streamId = call.getString("streamId");
+        boolean proxyRunning = castProxyServer != null && castProxyServer.isAlive();
+        CastProxyServer.StreamTarget target = (proxyRunning && streamId != null && !streamId.isEmpty())
+                ? castProxyServer.getTarget(streamId)
+                : null;
+        JSObject res = new JSObject();
+        res.put("exists", target != null);
+        res.put("requestCount", target != null ? target.requestCount : 0);
+        res.put("lastUpstreamStatus", target != null ? target.lastUpstreamStatus : 0);
+        res.put("lastError", target != null && target.lastError != null ? target.lastError : JSONObject.NULL);
+        res.put("vpnActive", CastProxyServer.isVpnActive(getContext()));
+        res.put("proxyRunning", proxyRunning);
+        res.put("processing", target != null && target.processing);
+        res.put("durationMs", target != null ? target.durationMs : 0L);
+        call.resolve(res);
+    }
+
     @Override
     protected void handleOnDestroy() {
+        setCastKeepAliveInternal(false, DEFAULT_KEEP_ALIVE_INTERVAL_MS);
         stopCastProxyInternal();
+        castKeepAliveScheduler.shutdownNow();
         executor.shutdownNow();
         super.handleOnDestroy();
+    }
+
+    private synchronized void setCastKeepAliveInternal(boolean enabled, int intervalMs) {
+        castKeepAliveActive = enabled;
+        if (castKeepAliveTask != null) {
+            castKeepAliveTask.cancel(false);
+            castKeepAliveTask = null;
+        }
+        if (enabled) {
+            castKeepAliveTask = castKeepAliveScheduler.scheduleWithFixedDelay(() -> {
+                try {
+                    if (!castKeepAliveActive) {
+                        return;
+                    }
+                    long now = System.currentTimeMillis();
+                    if (castWakeLock == null
+                            || !castWakeLock.isHeld()
+                            || now - lastWakeLockAcquireAtMs >= CAST_WAKE_LOCK_RENEW_INTERVAL_MS) {
+                        renewCastLocks();
+                    }
+                    if (hasListeners("castTick")) {
+                        JSObject data = new JSObject();
+                        data.put("ts", now);
+                        notifyListeners("castTick", data);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }, intervalMs, intervalMs, TimeUnit.MILLISECONDS);
+        }
+        syncCastLocksLocked();
+        applyWebViewKeepAlivePolicy(enabled);
+    }
+
+    private void applyWebViewKeepAlivePolicy(boolean keepAlive) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            return;
+        }
+        if (getBridge() == null || getBridge().getWebView() == null) {
+            return;
+        }
+        WebView webView = getBridge().getWebView();
+        webView.post(() -> {
+            try {
+                webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, !keepAlive);
+            } catch (Throwable ignored) {
+            }
+        });
     }
 
     private synchronized void stopCastProxyInternal() {
@@ -894,7 +1010,21 @@ public class XiaoAiPlugin extends Plugin {
             castProxyServer.stop();
             castProxyServer = null;
         }
-        releaseCastLocks();
+        syncCastLocksLocked();
+    }
+
+    private synchronized void syncCastLocksLocked() {
+        if (castKeepAliveActive || (castProxyServer != null && castProxyServer.isAlive())) {
+            acquireCastLocks();
+        } else {
+            releaseCastLocks();
+        }
+    }
+
+    private synchronized void renewCastLocks() {
+        if (castKeepAliveActive || (castProxyServer != null && castProxyServer.isAlive())) {
+            acquireCastLocks();
+        }
     }
 
     private void acquireCastLocks() {
@@ -909,8 +1039,9 @@ public class XiaoAiPlugin extends Plugin {
                     castWakeLock.setReferenceCounted(false);
                 }
             }
-            if (castWakeLock != null && !castWakeLock.isHeld()) {
-                castWakeLock.acquire(4 * 60 * 60 * 1000L);
+            if (castWakeLock != null) {
+                castWakeLock.acquire(CAST_WAKE_LOCK_TIMEOUT_MS);
+                lastWakeLockAcquireAtMs = System.currentTimeMillis();
             }
         } catch (Exception ignored) {
         }
@@ -918,7 +1049,10 @@ public class XiaoAiPlugin extends Plugin {
             if (castWifiLock == null) {
                 WifiManager wm = (WifiManager) appCtx.getSystemService(Context.WIFI_SERVICE);
                 if (wm != null) {
-                    castWifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "OtterMusic::XiaoAiCastWifi");
+                    int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                            ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                            : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                    castWifiLock = wm.createWifiLock(mode, "OtterMusic::XiaoAiCastWifi");
                     castWifiLock.setReferenceCounted(false);
                 }
             }
@@ -936,6 +1070,7 @@ public class XiaoAiPlugin extends Plugin {
             }
         } catch (Exception ignored) {
         }
+        lastWakeLockAcquireAtMs = 0L;
         try {
             if (castWifiLock != null && castWifiLock.isHeld()) {
                 castWifiLock.release();
@@ -946,7 +1081,7 @@ public class XiaoAiPlugin extends Plugin {
 
     private synchronized int ensureCastProxyStarted() throws IOException {
         if (castProxyServer != null && castProxyServer.isAlive()) {
-            acquireCastLocks();
+            syncCastLocksLocked();
             return castProxyServer.getListeningPort();
         }
         try {
@@ -956,7 +1091,7 @@ public class XiaoAiPlugin extends Plugin {
             castProxyServer = new CastProxyServer(getContext(), 0);
             castProxyServer.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false);
         }
-        acquireCastLocks();
+        syncCastLocksLocked();
         return castProxyServer.getListeningPort();
     }
 

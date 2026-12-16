@@ -6,6 +6,7 @@ import {
   useMediaSessionIntegration,
 } from "./useMediaSessionIntegration";
 import { useMusicStore } from "@/store/music-store";
+import { useXiaoAiStore } from "@/store/xiaoai-store";
 
 vi.mock("@/lib/storage-adapter", () => ({
   idbStorage: {
@@ -459,6 +460,38 @@ describe("useMediaSessionIntegration", () => {
         mode: "repeat",
       });
 
+      cleanup();
+    });
+
+    it("投放切歌 duration 为 0 时主动清零系统进度，避免残留上一首进度", async () => {
+      useXiaoAiStore.setState({ castEnabled: true, selectedDeviceId: "d1" });
+      useMusicStore.setState({
+        duration: 0,
+        currentAudioTime: 0,
+        isPlaying: true,
+      });
+
+      const cleanup = await renderNative();
+      expect(mediaSessionMocks.setPositionState).toHaveBeenCalledWith({
+        duration: 0,
+        position: 0,
+        playbackRate: 0,
+      });
+
+      act(() =>
+        useMusicStore.setState({ duration: 237, currentAudioTime: 12 })
+      );
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+      });
+      expect(mediaSessionMocks.setPositionState).toHaveBeenLastCalledWith({
+        duration: 237,
+        position: 12,
+        playbackRate: 1,
+      });
+
+      useXiaoAiStore.setState({ castEnabled: false, selectedDeviceId: null });
       cleanup();
     });
   });

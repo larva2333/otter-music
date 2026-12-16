@@ -238,7 +238,6 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
             />
           )}
           <DownloadSetting />
-          <XiaoAiSetting />
         </SettingsSection>
 
         <SettingsSection title="界面设置">
@@ -320,6 +319,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
           <NeteaseLogin />
           <QqMusicLogin />
           <BilibiliLogin />
+          <XiaoAiSetting />
           <SyncConfig />
           <StreamCacheSetting />
           <SettingItem

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Copy, LogOut, User, Loader2, ScanLine, Info } from "lucide-react";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { AccountRowAction } from "./AccountRowAction";
 import {
   Drawer,
   DrawerContent,
@@ -124,24 +124,13 @@ export function BilibiliLogin() {
         title="B 站账号"
         subtitle={user ? user.uname : "登录后支持获取 B 站 UP 主上传字幕"}
         action={
-          user ? (
-            <Avatar
-              className="h-10 w-10 cursor-pointer transition-opacity hover:opacity-80"
-              onClick={() => setOpen(true)}
-            >
-              {user.face ? <AvatarImage src={user.face} /> : null}
-              <AvatarFallback>{user.uname?.[0] || "B"}</AvatarFallback>
-            </Avatar>
-          ) : (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setShowLogin(true)}
-              className="h-7 gap-1.5 px-3 text-xs"
-            >
-              登录
-            </Button>
-          )
+          <AccountRowAction
+            loggedIn={Boolean(user)}
+            avatarUrl={user?.face}
+            alt={user?.uname}
+            fallback={user?.uname?.[0] || "B"}
+            onClick={() => (user ? setOpen(true) : setShowLogin(true))}
+          />
         }
       />
 

@@ -1,11 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
-import {
-  Drawer,
-  DrawerContent,
-  DrawerTitle,
-  DrawerTrigger,
-} from "@/components/ui/drawer";
+import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer";
 import { cn } from "@/lib/utils";
 import {
   Download,
@@ -24,15 +19,20 @@ import {
   Type,
   MessageCircleMore,
 } from "lucide-react";
-import { ReactNode, useEffect, useState, useMemo } from "react";
+import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { MusicCover } from "./MusicCover";
 import { TrackSourceLabel } from "./TrackSourceLabel";
 import { useMusicCover } from "@/hooks/useMusicCover";
 import { MusicTrack, SearchIntent } from "@/types/music";
 import { getSourceLabel } from "@/lib/imported-sources/labels";
-import { useNavigate, useLocation } from "react-router-dom";
+import {
+  useNavigate,
+  useLocation,
+  type NavigateOptions,
+} from "react-router-dom";
 import { useMusicStore } from "@/store/music-store";
 import {
+  DEFAULT_FALLBACK_SEARCH_SOURCE,
   MusicProviderFactory,
   resolveFallbackSearchSource,
 } from "@/lib/music-provider";
@@ -44,7 +44,10 @@ import {
   getAllVisibleSourcesForSwitch,
 } from "@/hooks/use-aggregated-sources";
 import { parseAlistTrackId } from "@/lib/alist/alist-api";
+import { searchAlbums, searchArtists } from "@/lib/netease/netease-api";
 import { resolveQqAlbumMid } from "@/lib/qqmusic/qqmusic-api";
+import { isArtistMatch, isNameMatch } from "@/lib/utils/music-key";
+import { releaseBodyPointerEventsIfIdle } from "./ui/modal-cleanup";
 import {
   Dialog,
   DialogContent,
@@ -112,6 +115,20 @@ const ActionButton = ({
   </Button>
 );
 
+const NAV_RESOLVE_TIMEOUT_MS = 4000;
+
+async function withResolveTimeout<T>(
+  promise: Promise<T>,
+  fallback: T
+): Promise<T> {
+  return Promise.race([
+    promise,
+    new Promise<T>((resolve) =>
+      setTimeout(() => resolve(fallback), NAV_RESOLVE_TIMEOUT_MS)
+    ),
+  ]);
+}
+
 export function MusicTrackMobileMenu({
   track,
   open,
@@ -153,10 +170,31 @@ export function MusicTrackMobileMenu({
     setSourceMounted(true);
   }
   const { push: pushExitLayer, pop: popExitLayer } = useExitLayer();
+  const isMountedRef = useRef(true);
+  const resolvingNavRef = useRef(false);
+  const openRafRef = useRef<number | null>(null);
 
-  // 「切换音源」是套在菜单里的二级弹窗：Android 返回键走的是 Capacitor
-  // 原生事件（RootLayout 的层级栈），弹窗自己收不到。给它单独挂一层，
-  // 返回时先关它，而不是把菜单或页面一起关掉。
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (
+        openRafRef.current !== null &&
+        typeof cancelAnimationFrame === "function"
+      ) {
+        cancelAnimationFrame(openRafRef.current);
+        openRafRef.current = null;
+      }
+    };
+  }, []);
+
+  // 「选择歌手」与「切换音源」弹窗均接入统一退出栈，确保 Android 返回键优先关弹窗
+  useEffect(() => {
+    if (!showArtistSelection) return;
+    const id = pushExitLayer({ close: () => setShowArtistSelection(false) });
+    return () => popExitLayer(id);
+  }, [showArtistSelection, pushExitLayer, popExitLayer]);
+
   useEffect(() => {
     if (!showSourceSwitch) return;
     const id = pushExitLayer({ close: () => setShowSourceSwitch(false) });
@@ -165,8 +203,35 @@ export function MusicTrackMobileMenu({
 
   // 菜单整体关掉时清掉子弹窗状态，避免这一层残留在返回键层级栈上
   const handleMenuOpenChange = (next: boolean) => {
-    if (!next) setShowSourceSwitch(false);
+    if (!next) {
+      setShowSourceSwitch(false);
+      setShowArtistSelection(false);
+    }
     onOpenChange(next);
+  };
+
+  /**
+   * 导航前立即关闭并卸载当前所有抽屉/弹窗并释放 body 指针拦截，
+   * 避免 Vaul 500ms 退场或双模态卸载竞态锁住目标页点击与滑动。
+   */
+  const closeOverlaysForNavigation = () => {
+    setShowArtistSelection(false);
+    setShowSourceSwitch(false);
+    setArtistMounted(false);
+    setSourceMounted(false);
+    setMenuMounted(false);
+    onOpenChange(false);
+    releaseBodyPointerEventsIfIdle();
+  };
+
+  const navigateCleanly = (to: string, options?: NavigateOptions) => {
+    closeOverlaysForNavigation();
+    if (!isMountedRef.current) return;
+    navigate(to, options);
+    onNavigate?.();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(releaseBodyPointerEventsIfIdle);
+    }
   };
   /** 脚本 inited 是异步的，回来后再算一次平台，避免首次渲染把多平台脚本误标为不支持 */
   const [lxTick, setLxTick] = useState(0);
@@ -270,142 +335,204 @@ export function MusicTrackMobileMenu({
     artist?: string,
     id?: string
   ) => {
-    // 如果支持详情查询，但没有 ID，尝试获取详情
-    if (
-      provider &&
-      (provider.getArtistDetail || provider.getAlbumDetail) &&
-      (!id || id === "0") &&
-      provider.getSongDetail
-    ) {
-      try {
-        const detail = await provider.getSongDetail(track.id);
-        if (detail) {
-          if (type === "artist" && detail.ar?.[0]?.id) {
-            id = String(detail.ar[0].id);
-          } else if (type === "album" && detail.al?.id) {
-            id = String(detail.al.id);
-          }
+    if (resolvingNavRef.current) return;
+    resolvingNavRef.current = true;
+    // 立刻关闭浮层再解析跳转，防止网络解析耗时或双弹窗叠加导致界面看起来卡住
+    closeOverlaysForNavigation();
 
-          // B站音源：歌手取 UP 的 mid
-          if (type === "artist" && track.source === "bilibili") {
-            if (track.artist_ids?.[0]) {
-              id = track.artist_ids[0];
-            } else if (detail.owner?.mid) {
-              id = String(detail.owner.mid);
+    try {
+      // 本地音乐统一按网易云处理：优先匹配网易云歌手/专辑详情页，未命中再兜底搜索
+      if (track.source === "local" && (type === "artist" || type === "album")) {
+        if (type === "artist") {
+          try {
+            const artists = await withResolveTimeout(
+              searchArtists(keyword),
+              []
+            );
+            const hit = artists.find((a) => isArtistMatch([a.name], [keyword]));
+            if (hit) {
+              navigateCleanly(`/netease-artist/${hit.id}`);
+              return;
             }
+          } catch (e) {
+            logger.warn(
+              "MusicTrackMobileMenu",
+              "Local artist lookup failed",
+              e
+            );
+          }
+        } else {
+          try {
+            const albums = await withResolveTimeout(searchAlbums(keyword), []);
+            // 有歌手时必须校验歌手一致，避免网易云无版权时跳到别人同名专辑
+            const hit = artist
+              ? albums.find(
+                  (a) =>
+                    isNameMatch(a.name, keyword) &&
+                    isArtistMatch([a.artistName], [artist])
+                )
+              : albums.find((a) => isNameMatch(a.name, keyword));
+            if (hit) {
+              navigateCleanly(`/netease-album/${hit.id}`, {
+                state: { albumFallback: { name: keyword, artist } },
+              });
+              return;
+            }
+          } catch (e) {
+            logger.warn("MusicTrackMobileMenu", "Local album lookup failed", e);
           }
 
-          // B站音源：从详情中提取合集/分P 信息
-          if (type === "album" && track.source === "bilibili") {
-            // 优先使用已有的 album_id
-            if (track.album_id?.startsWith("bilibili_")) {
-              id = track.album_id;
-            } else if (detail.ugc_season?.id) {
-              // 从 ugc_season 构建专辑 ID
-              const ownerMid = detail.owner?.mid;
-              id = buildBilibiliSeriesAlbumId(detail.ugc_season.id, ownerMid);
-            } else if (detail.pages && detail.pages.length > 1) {
-              // 多分P 视频，构建分P 专辑 ID
-              const parsed = parseBilibiliTrackId(track.id);
-              if (parsed?.bvid) {
-                id = buildBilibiliMultiPAlbumId(parsed.bvid);
+          const qqAlbumMid = await withResolveTimeout(
+            resolveQqAlbumMid(keyword, artist),
+            null
+          );
+          if (qqAlbumMid) {
+            navigateCleanly(`/qq-album/${qqAlbumMid}`);
+            return;
+          }
+        }
+      }
+
+      // 如果支持详情查询，但没有 ID，尝试获取详情
+      if (
+        provider &&
+        (provider.getArtistDetail || provider.getAlbumDetail) &&
+        (!id || id === "0") &&
+        provider.getSongDetail
+      ) {
+        try {
+          const detail = await withResolveTimeout(
+            provider.getSongDetail(track.id),
+            null
+          );
+          if (detail) {
+            if (type === "artist" && detail.ar?.[0]?.id) {
+              id = String(detail.ar[0].id);
+            } else if (type === "album" && detail.al?.id) {
+              id = String(detail.al.id);
+            }
+
+            // B站音源：歌手取 UP 的 mid
+            if (type === "artist" && track.source === "bilibili") {
+              if (track.artist_ids?.[0]) {
+                id = track.artist_ids[0];
+              } else if (detail.owner?.mid) {
+                id = String(detail.owner.mid);
+              }
+            }
+
+            // B站音源：从详情中提取合集/分P 信息
+            if (type === "album" && track.source === "bilibili") {
+              // 优先使用已有的 album_id
+              if (track.album_id?.startsWith("bilibili_")) {
+                id = track.album_id;
+              } else if (detail.ugc_season?.id) {
+                // 从 ugc_season 构建专辑 ID
+                const ownerMid = detail.owner?.mid;
+                id = buildBilibiliSeriesAlbumId(detail.ugc_season.id, ownerMid);
+              } else if (detail.pages && detail.pages.length > 1) {
+                // 多分P 视频，构建分P 专辑 ID
+                const parsed = parseBilibiliTrackId(track.id);
+                if (parsed?.bvid) {
+                  id = buildBilibiliMultiPAlbumId(parsed.bvid);
+                }
               }
             }
           }
+        } catch (e) {
+          logger.error("MusicTrackMobileMenu", "Failed to get song detail", e);
         }
-      } catch (e) {
-        logger.error("MusicTrackMobileMenu", "Failed to get song detail", e);
       }
-    }
 
-    if (
-      provider &&
-      (provider.getArtistDetail || provider.getAlbumDetail) &&
-      id &&
-      id !== "0"
-    ) {
-      if (type === "artist" && provider.getArtistDetail) {
-        // B站音源：仅原生端支持 UP 主页，Web 端走搜索回退
-        if (track.source === "bilibili" && !IS_NATIVE) {
-          // fallthrough to search
-        } else {
-          const targetPath =
-            track.source === "bilibili"
-              ? `/bilibili-artist/${id}`
-              : `/netease-artist/${id}`;
-          navigate(targetPath);
-          onOpenChange(false);
-          setShowArtistSelection(false);
-          onNavigate?.();
+      if (
+        provider &&
+        (provider.getArtistDetail || provider.getAlbumDetail) &&
+        id &&
+        id !== "0"
+      ) {
+        if (type === "artist" && provider.getArtistDetail) {
+          // B站音源：仅原生端支持 UP 主页，Web 端走搜索回退
+          if (track.source === "bilibili" && !IS_NATIVE) {
+            // fallthrough to search
+          } else {
+            const targetPath =
+              track.source === "bilibili"
+                ? `/bilibili-artist/${id}`
+                : `/netease-artist/${id}`;
+            navigateCleanly(targetPath);
+            return;
+          }
+        }
+        if (type === "album" && provider.getAlbumDetail) {
+          const isBilibiliAlbum =
+            track.source === "bilibili" &&
+            (id?.startsWith("bilibili_S_") ||
+              id?.startsWith("bilibili_O_") ||
+              id?.startsWith("bilibili_V_"));
+          const isQqAlbum = track.source === "qq";
+          const targetPath = isBilibiliAlbum
+            ? `/bilibili-collection/${id}`
+            : isQqAlbum
+              ? `/qq-album/${id}`
+              : `/netease-album/${id}`;
+          // 带上专辑名与歌手，供网易云专辑页加载失败时回退到 QQ 音乐
+          navigateCleanly(
+            targetPath,
+            isBilibiliAlbum || isQqAlbum
+              ? undefined
+              : { state: { albumFallback: { name: keyword, artist } } }
+          );
           return;
         }
       }
-      if (type === "album" && provider.getAlbumDetail) {
-        const isBilibiliAlbum =
-          track.source === "bilibili" &&
-          (id?.startsWith("bilibili_S_") ||
-            id?.startsWith("bilibili_O_") ||
-            id?.startsWith("bilibili_V_"));
-        const isQqAlbum = track.source === "qq";
-        const targetPath = isBilibiliAlbum
-          ? `/bilibili-collection/${id}`
-          : isQqAlbum
-            ? `/qq-album/${id}`
-            : `/netease-album/${id}`;
-        // 带上专辑名与歌手，供网易云专辑页加载失败时回退到 QQ 音乐
-        navigate(
-          targetPath,
-          isBilibiliAlbum || isQqAlbum
-            ? undefined
-            : { state: { albumFallback: { name: keyword, artist } } }
+
+      // 网易云专辑跳转失败（缺专辑 ID 或详情获取异常）、
+      // 或酷我/QQ 等歌曲无法直跳自有专辑详情时：先尝试按专辑名+歌手解析 QQ 专辑页；
+      // 解析不到时继续走默认的单音源搜索
+      if (
+        type === "album" &&
+        track.source !== "bilibili" &&
+        track.source !== "podcast" &&
+        track.source !== "alist"
+      ) {
+        const qqAlbumMid = await withResolveTimeout(
+          resolveQqAlbumMid(keyword, artist),
+          null
         );
-        onOpenChange(false);
-        onNavigate?.();
-        return;
+        if (qqAlbumMid) {
+          navigateCleanly(`/qq-album/${qqAlbumMid}`);
+          return;
+        }
       }
-    }
 
-    // 网易云专辑跳转失败（缺专辑 ID 或详情获取异常）、
-    // 或 QQ 歌曲缺少专辑 mid（旧数据）：用专辑名解析 albummid 后进 QQ 专辑页；
-    // 解析不到时继续走默认的单音源搜索
-    if (
-      type === "album" &&
-      (track.source === "netease" ||
-        track.source === "_netease" ||
-        track.source === "qq")
-    ) {
-      const qqAlbumMid = await resolveQqAlbumMid(keyword, artist);
-      if (qqAlbumMid) {
-        navigate(`/qq-album/${qqAlbumMid}`);
-        onOpenChange(false);
-        onNavigate?.();
-        return;
+      let searchKeyword = keyword;
+      if (type === "album" && artist) {
+        searchKeyword = `${artist} ${keyword}`;
       }
-    }
 
-    let searchKeyword = keyword;
-    if (type === "album" && artist) {
-      searchKeyword = `${artist} ${keyword}`;
+      if (!isMountedRef.current) return;
+      setSearchQuery(searchKeyword);
+      if (type) {
+        setSearchIntent({
+          type: type as SearchIntent["type"],
+          artist,
+          id,
+          name: keyword,
+        });
+      } else {
+        setSearchIntent(null);
+      }
+      // 本地音源及其他不可搜音源统一回退网易云，其余保持自身单音源
+      setSearchSource(
+        track.source === "local"
+          ? DEFAULT_FALLBACK_SEARCH_SOURCE
+          : resolveFallbackSearchSource(track.source)
+      );
+      setSearchResults([]);
+      navigateCleanly("/search");
+    } finally {
+      resolvingNavRef.current = false;
     }
-
-    setSearchQuery(searchKeyword);
-    if (type) {
-      setSearchIntent({
-        type: type as SearchIntent["type"],
-        artist,
-        id,
-        name: keyword,
-      });
-    } else {
-      setSearchIntent(null);
-    }
-    // 回退搜索锁定单音源，避免聚合搜索等待全部音源返回
-    setSearchSource(resolveFallbackSearchSource(track.source));
-    setSearchResults([]);
-    navigate("/search");
-    onOpenChange(false);
-    setShowArtistSelection(false);
-    onNavigate?.();
   };
 
   const triggerButton = (
@@ -416,9 +543,22 @@ export function MusicTrackMobileMenu({
       onClick={(e) => {
         e.stopPropagation();
         if (!menuMounted) {
+          // 先挂载闭合态 Drawer，下一帧再置 open=true，避免懒挂载与入场动画撞在同一帧引发两段展开
           setMenuMounted(true);
-          onOpenChange(true);
+          if (typeof requestAnimationFrame === "function") {
+            if (openRafRef.current !== null) {
+              cancelAnimationFrame(openRafRef.current);
+            }
+            openRafRef.current = requestAnimationFrame(() => {
+              openRafRef.current = null;
+              if (isMountedRef.current) onOpenChange(true);
+            });
+          } else {
+            onOpenChange(true);
+          }
+          return;
         }
+        onOpenChange(true);
       }}
       title="更多"
     >
@@ -434,16 +574,20 @@ export function MusicTrackMobileMenu({
 
   return (
     <div>
-      {menuMounted ? (
-        <Drawer open={open} onOpenChange={handleMenuOpenChange}>
-          <DrawerTrigger asChild>{triggerButton}</DrawerTrigger>
+      {triggerButton}
+      {menuMounted && (
+        <Drawer
+          open={open}
+          onOpenChange={handleMenuOpenChange}
+          repositionInputs={false}
+        >
           <DrawerContent onClick={(e) => e.stopPropagation()}>
             <DrawerTitle className="sr-only">歌曲菜单</DrawerTitle>
             <div className="flex items-center gap-4 px-6 py-4">
               <MusicCover
                 src={coverUrl}
                 alt={track.name}
-                className="h-16 w-16 rounded-lg shadow-md"
+                className="h-16 w-16 shrink-0 rounded-lg shadow-md"
                 iconClassName="h-8 w-8"
               />
               <div className="min-w-0">
@@ -548,6 +692,7 @@ export function MusicTrackMobileMenu({
                     icon={User}
                     onClick={() => {
                       if (track.artist.length > 1) {
+                        onOpenChange(false);
                         setShowArtistSelection(true);
                       } else {
                         handleSearch(
@@ -589,9 +734,7 @@ export function MusicTrackMobileMenu({
                   onClick={() => {
                     const parsed = parseAlistTrackId(track.id);
                     if (!parsed) return;
-                    onOpenChange(false);
-                    onNavigate?.();
-                    navigate(
+                    navigateCleanly(
                       `/alist/${parsed.serverId}?path=${encodeURIComponent(
                         track.album
                       )}`
@@ -608,7 +751,10 @@ export function MusicTrackMobileMenu({
                 variant="ghost"
                 className="justify-start w-full"
                 disabled={!canSwitchSource}
-                onClick={() => setShowSourceSwitch(true)}
+                onClick={() => {
+                  onOpenChange(false);
+                  setShowSourceSwitch(true);
+                }}
               >
                 <Link2 className="mr-2 h-4 w-4 shrink-0" />
                 <span className="flex min-w-0 items-center gap-1 truncate">
@@ -645,8 +791,6 @@ export function MusicTrackMobileMenu({
             </div>
           </DrawerContent>
         </Drawer>
-      ) : (
-        triggerButton
       )}
 
       {(showArtistSelection || artistMounted) && (

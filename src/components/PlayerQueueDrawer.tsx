@@ -151,9 +151,10 @@ export function PlayerQueueDrawer({
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
 
-  useEffect(() => {
-    onOpenChange?.(open);
-  }, [open, onOpenChange]);
+  const handleOpenChange = (nextOpen: boolean) => {
+    setOpen(nextOpen);
+    onOpenChange?.(nextOpen);
+  };
   const [activeTab, setActiveTab] = useState<"queue" | "history">("queue");
   const { history, removeFromHistory, clearHistory } = useHistoryStore();
 
@@ -245,13 +246,26 @@ export function PlayerQueueDrawer({
     }
   }, [open]);
 
-  // 抽屉内容（滚动视口）在展开动画里才挂载；等视口就绪再交给 virtualizer。
+  // Portal 挂载并完成首帧布局后立即把滚动视口交给 virtualizer，
+  // 避免长达 400ms 的空白窗口在动画收尾期突然刷出列表造成“分两段展开”观感。
   useEffect(() => {
     if (!open) return;
-    const timer = window.setTimeout(() => {
-      if (queueViewportRef.current) setViewportReady(true);
-    }, 400);
-    return () => window.clearTimeout(timer);
+    if (typeof requestAnimationFrame !== "function") {
+      const timer = window.setTimeout(() => {
+        if (queueViewportRef.current) setViewportReady(true);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        if (queueViewportRef.current) setViewportReady(true);
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+    };
   }, [open]);
 
   // 首次打开时定位到当前播放：只依赖 open/视口就绪，不依赖 targetIndex，
@@ -260,7 +274,7 @@ export function PlayerQueueDrawer({
     if (!viewportReady || didInitialLocateRef.current || queueTargetIndex < 0)
       return;
     didInitialLocateRef.current = true;
-    const timers = [50, 300].map((delay) =>
+    const timers = [16, 120].map((delay) =>
       window.setTimeout(() => {
         queueVirtualizer.scrollToIndex(queueTargetIndex, { align: "center" });
       }, delay)
@@ -286,7 +300,12 @@ export function PlayerQueueDrawer({
   };
 
   return (
-    <Drawer open={open} onOpenChange={setOpen} direction={direction}>
+    <Drawer
+      open={open}
+      onOpenChange={handleOpenChange}
+      direction={direction}
+      repositionInputs={false}
+    >
       <DrawerTrigger asChild>{trigger}</DrawerTrigger>
       <DrawerContent
         data-player-queue-drawer=""
@@ -381,7 +400,7 @@ export function PlayerQueueDrawer({
                 size="icon"
                 className="h-9 w-9 text-muted-foreground/70 hover:bg-muted hover:text-foreground transition-colors"
                 onClick={() => {
-                  setOpen(false);
+                  handleOpenChange(false);
                   useMusicStore.getState().setIsFullScreenPlayer(false);
                   navigate(
                     activeTab === "queue"
@@ -474,7 +493,7 @@ export function PlayerQueueDrawer({
                             isPlaying={isCurrentTrack && isPlaying}
                             onSelect={() => {
                               onPlay(i);
-                              setOpen(false);
+                              handleOpenChange(false);
                             }}
                             onRemove={() => onRemove(track)}
                           />
@@ -515,7 +534,7 @@ export function PlayerQueueDrawer({
                             onSelect={() => {
                               // 历史歌曲先加入队列再播放
                               onPlayTrack?.(track);
-                              setOpen(false);
+                              handleOpenChange(false);
                             }}
                             onRemove={() => removeFromHistory(track.id)}
                           />

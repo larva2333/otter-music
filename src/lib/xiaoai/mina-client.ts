@@ -1,5 +1,13 @@
+import { CapacitorHttp } from "@capacitor/core";
+import { forceHttps } from "@otter-music/shared";
+import { IS_NATIVE } from "@/lib/api/config";
 import { logger } from "@/lib/logger";
-import { XiaoAi, isXiaoAiSupported } from "@/plugins/xiaoai";
+import {
+  XiaoAi,
+  isCastStreamStatusSupported,
+  isXiaoAiSupported,
+  type CastStreamStatusResult,
+} from "@/plugins/xiaoai";
 import {
   useXiaoAiStore,
   type XiaoAiAuth,
@@ -42,6 +50,73 @@ export interface XiaoAiPlayStatus {
   durationMs?: number;
 }
 
+export interface XiaomiUserProfile {
+  nickname?: string;
+  avatarUrl?: string;
+}
+
+const XIAOMI_USERS_CARD_URL = "https://api.account.xiaomi.com/pass/usersCard";
+
+/**
+ * 通过小米公开用户卡片接口按数字 UID 获取昵称（miliaoNick）与头像（miliaoIcon）。
+ * 不依赖 OAuth clientId；非数字加密 cUserId 或请求异常时安全返回 null。
+ */
+export async function fetchXiaomiUserProfile(
+  userId: string
+): Promise<XiaomiUserProfile | null> {
+  const normalizedId = userId.trim();
+  if (!/^\d+$/.test(normalizedId)) return null;
+
+  const url = `${XIAOMI_USERS_CARD_URL}?ids=${encodeURIComponent(normalizedId)}`;
+  try {
+    let rawData: unknown;
+    if (IS_NATIVE) {
+      const res = await CapacitorHttp.get({
+        url,
+        connectTimeout: 8000,
+        readTimeout: 8000,
+      });
+      if (res.status < 200 || res.status >= 300) return null;
+      rawData = res.data;
+    } else {
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      rawData = await res.json();
+    }
+
+    const parsed =
+      typeof rawData === "string"
+        ? JSON.parse(rawData.replace(/^&&&START&&&/, ""))
+        : rawData;
+
+    const item = (
+      parsed as {
+        code?: number;
+        data?: {
+          list?: Array<{
+            miliaoNick?: string;
+            aliasNick?: string;
+            miliaoIcon?: string;
+          }>;
+        };
+      } | null
+    )?.data?.list?.[0];
+
+    if (!item) return null;
+    const nickname = (item.miliaoNick || item.aliasNick || "").trim();
+    const avatarUrl = item.miliaoIcon ? forceHttps(item.miliaoIcon.trim()) : "";
+    if (!nickname && !avatarUrl) return null;
+
+    return {
+      ...(nickname ? { nickname } : {}),
+      ...(avatarUrl ? { avatarUrl } : {}),
+    };
+  } catch (err) {
+    logger.warn("XiaoAiMina", "Failed to fetch Xiaomi user profile", err);
+    return null;
+  }
+}
+
 /**
  * 从 WebView 捕获的合并 Cookie 字符串中提取小米账号凭证
  */
@@ -79,6 +154,18 @@ export function shouldUsePlayMusicApi(
 }
 
 /**
+ * 判断音箱型号是否已知不支持 FLAC 硬件解码（需降级 MP3 或经手机转码 M4A）
+ */
+export function isFlacUnsupportedHardware(
+  hardware?: string,
+  forceCompatibility?: boolean
+): boolean {
+  if (forceCompatibility) return true;
+  if (!hardware) return false;
+  return USE_PLAY_MUSIC_HARDWARE.has(hardware.toUpperCase());
+}
+
+/**
  * 判断音频地址或格式标记是否为 FLAC（部分小爱型号如 L05C/LX06 不支持硬件解码 FLAC）
  */
 export function isFlacStreamUrl(url: string, audioFormat?: string): boolean {
@@ -103,9 +190,13 @@ export function isFlacStreamUrl(url: string, audioFormat?: string): boolean {
  */
 export function supportsCastStartOffset(
   url: string,
-  audioFormat?: string
+  audioFormat?: string,
+  transcodeFlac = false
 ): boolean {
   if (!url) return false;
+  if (transcodeFlac && isFlacStreamUrl(url, audioFormat)) {
+    return true;
+  }
   const lower = url.toLowerCase();
   const pathOnly = lower.split("?")[0] ?? lower;
   if (
@@ -164,20 +255,67 @@ export function shouldProxyCastUrl(
   }
 }
 
-export async function prepareCastUrl(
+/**
+ * 判断 URL 是否是音箱可以直接拉取的公网 HTTP/HTTPS 地址（非本机 loopback / file / content）
+ */
+export function isDirectCastableUrl(url: string): boolean {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    return (
+      parsed.hostname !== "127.0.0.1" &&
+      parsed.hostname !== "localhost" &&
+      parsed.hostname !== "::1"
+    );
+  } catch {
+    return false;
+  }
+}
+
+export interface PreparedCastStream {
+  url: string;
+  viaProxy: boolean;
+  streamId?: string;
+  vpnActive?: boolean;
+}
+
+export interface PrepareCastStreamOptions {
+  startRatio?: number;
+  forceNewStream?: boolean;
+  startTimeMs?: number;
+  bypassProxy?: boolean;
+  transcodeFlac?: boolean;
+}
+
+export async function prepareCastStream(
   audioUrl: string,
   proxyAllStreams: boolean,
-  startRatio?: number,
-  forceNewStream = false,
-  startTimeMs?: number
-): Promise<string> {
+  options?: PrepareCastStreamOptions
+): Promise<PreparedCastStream> {
+  const needsFlacTranscode = Boolean(
+    options?.transcodeFlac && isFlacStreamUrl(audioUrl)
+  );
+  if (
+    options?.bypassProxy &&
+    !needsFlacTranscode &&
+    isDirectCastableUrl(audioUrl)
+  ) {
+    return { url: audioUrl, viaProxy: false };
+  }
+  const startRatio = options?.startRatio;
+  const forceNewStream = options?.forceNewStream ?? false;
+  const startTimeMs = options?.startTimeMs;
   const needsOffsetProxy = typeof startRatio === "number" && startRatio > 0.005;
   if (
+    !needsFlacTranscode &&
     !needsOffsetProxy &&
     !forceNewStream &&
     !shouldProxyCastUrl(audioUrl, proxyAllStreams)
   ) {
-    return audioUrl;
+    return { url: audioUrl, viaProxy: false };
   }
   if (!isXiaoAiSupported()) {
     throw new Error("当前环境不支持局域网音频中转");
@@ -188,8 +326,40 @@ export async function prepareCastUrl(
     ...(startTimeMs && startTimeMs > 0
       ? { startTimeMs: Math.round(startTimeMs) }
       : {}),
+    ...(needsFlacTranscode ? { transcodeFlac: true } : {}),
   });
-  return res.proxyUrl;
+  return {
+    url: res.proxyUrl,
+    viaProxy: true,
+    streamId: res.streamId,
+    vpnActive: res.vpnActive,
+  };
+}
+
+export async function prepareCastUrl(
+  audioUrl: string,
+  proxyAllStreams: boolean,
+  startRatio?: number,
+  forceNewStream = false,
+  startTimeMs?: number
+): Promise<string> {
+  const prepared = await prepareCastStream(audioUrl, proxyAllStreams, {
+    startRatio,
+    forceNewStream,
+    startTimeMs,
+  });
+  return prepared.url;
+}
+
+export async function getCastStreamStatus(
+  streamId: string
+): Promise<CastStreamStatusResult | null> {
+  if (!streamId || !isCastStreamStatusSupported()) return null;
+  try {
+    return await XiaoAi.getCastStreamStatus({ streamId });
+  } catch {
+    return null;
+  }
 }
 
 async function tryRefreshAuth(auth: XiaoAiAuth): Promise<XiaoAiAuth | null> {

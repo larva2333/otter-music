@@ -744,7 +744,9 @@ export function MusicNowPlayingBar({
     isDragging || isTrackChanged || isProgressReset
       ? "0ms"
       : smoothProgress
-        ? "1000ms"
+        ? xiaoAiCastEnabled
+          ? "250ms"
+          : "1000ms"
         : "200ms";
   const progressTiming = smoothProgress ? "linear" : "ease-out";
 
@@ -1367,17 +1369,14 @@ export function MusicNowPlayingBar({
               <button
                 type="button"
                 className={cn(
-                  "relative shrink-0 flex items-center justify-center rounded-full transition-all focus:outline-none",
+                  "relative h-7 w-7 shrink-0 flex-[0_0_28px] min-w-7 min-h-7 flex items-center justify-center rounded-full transition-colors duration-150 focus:outline-none",
                   xiaoAiCastEnabled
-                    ? "p-0"
-                    : cn(
-                        "p-1.5",
-                        lightTint
-                          ? "text-foreground/60 hover:text-foreground"
-                          : tinted
-                            ? "text-white/70 hover:text-white"
-                            : "text-muted-foreground hover:text-foreground"
-                      )
+                    ? "bg-green-500 text-[#fff]"
+                    : lightTint
+                      ? "text-foreground/60 hover:text-foreground"
+                      : tinted
+                        ? "text-white/70 hover:text-white"
+                        : "text-muted-foreground hover:text-foreground"
                 )}
                 aria-label="投放到小爱音箱"
                 title={
@@ -1387,13 +1386,9 @@ export function MusicNowPlayingBar({
                 }
                 {...castLongPressHandlers}
               >
-                {xiaoAiCastEnabled ? (
-                  <span className="flex h-7 w-7 items-center justify-center rounded-full bg-green-500 text-[#fff]">
-                    <Cast className="h-4 w-4" />
-                  </span>
-                ) : (
-                  <Cast className="transition-all duration-300 h-4 w-4" />
-                )}
+                <div className="h-4 w-4 shrink-0 flex-[0_0_16px] min-w-4 min-h-4">
+                  <Cast className="h-full w-full" />
+                </div>
               </button>
               <XiaoAiCastDrawer
                 open={xiaoAiOpen}

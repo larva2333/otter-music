@@ -412,8 +412,40 @@ export async function getQqAlbum(albumMid: string): Promise<QqAlbumDetail> {
   return album;
 }
 
+const ALBUM_LOOSE_REPLACEMENTS: Array<[RegExp, string]> = [
+  [/十二/g, "12"],
+  [/十一/g, "11"],
+  [/十/g, "10"],
+  [/一/g, "1"],
+  [/二/g, "2"],
+  [/三/g, "3"],
+  [/四/g, "4"],
+  [/五/g, "5"],
+  [/六/g, "6"],
+  [/七/g, "7"],
+  [/八/g, "8"],
+  [/九/g, "9"],
+  [/哟/g, "呦"],
+];
+
+function normalizeLooseAlbumName(name: string): string {
+  let out = name.trim();
+  for (const [pattern, replacement] of ALBUM_LOOSE_REPLACEMENTS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out;
+}
+
+function isLooseAlbumNameMatch(a: string, b: string): boolean {
+  return (
+    isNameMatch(a, b) ||
+    isNameContainsMatch(a, b) ||
+    isNameMatch(normalizeLooseAlbumName(a), normalizeLooseAlbumName(b))
+  );
+}
+
 /**
- * 用专辑名解析 albummid，命中项还需通过歌手校验。
+ * 用专辑名解析 albummid，优先确保歌手一致，避免命中别人同名专辑。
  * 解析失败时返回 null，由调用方回退到默认搜索。
  */
 export async function resolveQqAlbumMid(
@@ -434,19 +466,20 @@ export async function resolveQqAlbumMid(
         url: `${QQ_SMARTBOX_BASE_URL}${path}`,
         headers: { Referer: QQ_REFERER, "User-Agent": QQ_USER_AGENT },
       });
-      if (res.status >= 400) return null;
-      json =
-        typeof res.data === "string"
-          ? (JSON.parse(res.data) as QqSmartboxResponse)
-          : (res.data as QqSmartboxResponse);
+      if (res.status < 400) {
+        json =
+          typeof res.data === "string"
+            ? (JSON.parse(res.data) as QqSmartboxResponse)
+            : (res.data as QqSmartboxResponse);
+      }
     } else {
       const res = await fetchWithTimeout(`/api/qqmusic-soso${path}`);
-      if (!res.ok) return null;
-      json = (await res.json()) as QqSmartboxResponse;
+      if (res.ok) {
+        json = (await res.json()) as QqSmartboxResponse;
+      }
     }
   } catch (e) {
     logger.warn("qqmusic", "QQ 专辑名称解析失败", e);
-    return null;
   }
 
   const items = json?.data?.album?.itemlist ?? [];
@@ -464,20 +497,49 @@ export async function resolveQqAlbumMid(
 
   const pick = (
     nameMatches: (a: string, b: string) => boolean,
-    needArtistMatch: boolean
+    needArtistMatch: boolean,
+    onlyBlankSinger = false
   ) =>
     items.find(
       (item) =>
         !!item.mid &&
         !!item.name &&
         nameMatches(item.name, albumName) &&
+        (!onlyBlankSinger || !item.singer?.trim()) &&
         (!needArtistMatch || matchesArtist(item.singer))
     );
 
-  // 优先「名精确 + 歌手一致」；其次名包含；实在没有歌手信息才放宽
+  // 1) smartbox 优先「名精确/包含 + 歌手一致」
+  const artistMatched =
+    pick(isNameMatch, true) ?? pick(isNameContainsMatch, true);
+  if (artistMatched?.mid) {
+    return artistMatched.mid;
+  }
+
+  // 2) 若传了歌手但 smartbox 未命中歌手一致项（如 Jay / 11月的萧邦 / 哎呦，不错哦 被别家占前排或返回空），
+  // 先通过 QQ 单曲搜索（专辑名 + 歌手）找原唱所属专辑，防止直接落入别人同名专辑。
+  if (artist?.trim()) {
+    try {
+      const searchRes = await searchQqMusic(`${keyword} ${artist.trim()}`, 1);
+      const songCandidates = searchRes.items.filter(
+        (t) => !!t.album_id && !!t.album && isArtistMatch(t.artist, [artist])
+      );
+      const songAlbumHit =
+        songCandidates.find((t) => isNameMatch(t.album!, albumName)) ??
+        songCandidates.find((t) => isNameContainsMatch(t.album!, albumName)) ??
+        songCandidates.find((t) => isLooseAlbumNameMatch(t.album!, albumName));
+      if (songAlbumHit?.album_id) {
+        return songAlbumHit.album_id;
+      }
+    } catch (e) {
+      logger.warn("qqmusic", "QQ 专辑补充检索失败", e);
+    }
+  }
+
+  // 3) 兼容网易云与 QQ 歌手署名不一致或无署名时的放宽兜底（优先无歌手标注项）
   const hit =
-    pick(isNameMatch, true) ??
-    pick(isNameContainsMatch, true) ??
+    (artist ? pick(isNameMatch, false, true) : undefined) ??
+    (artist ? pick(isNameContainsMatch, false, true) : undefined) ??
     pick(isNameMatch, false) ??
     pick(isNameContainsMatch, false);
 

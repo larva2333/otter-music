@@ -1,22 +1,32 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  fetchXiaomiUserProfile,
+  getCastStreamStatus,
+  isDirectCastableUrl,
   isFlacStreamUrl,
+  isFlacUnsupportedHardware,
   parseXiaomiCookie,
   playByUrl,
   playerSetPosition,
+  prepareCastStream,
   shouldProxyCastUrl,
   shouldUsePlayMusicApi,
+  supportsCastStartOffset,
 } from "./mina-client";
 import { useXiaoAiStore } from "@/store/xiaoai-store";
 
 const mockRequestMinaApi = vi.fn();
 const mockRegisterCastStream = vi.fn();
+const mockGetCastStreamStatus = vi.fn();
 
 vi.mock("@/plugins/xiaoai", () => ({
   isXiaoAiSupported: () => true,
+  isCastStreamStatusSupported: () => true,
   XiaoAi: {
     requestMinaApi: (...args: unknown[]) => mockRequestMinaApi(...args),
     registerCastStream: (...args: unknown[]) => mockRegisterCastStream(...args),
+    getCastStreamStatus: (...args: unknown[]) =>
+      mockGetCastStreamStatus(...args),
   },
 }));
 
@@ -165,5 +175,143 @@ describe("mina-client", () => {
         }),
       })
     );
+  });
+
+  it("isDirectCastableUrl accepts public http/https and rejects loopback or local urls", () => {
+    expect(isDirectCastableUrl("https://cdn.example.com/song.mp3")).toBe(true);
+    expect(isDirectCastableUrl("http://cdn.example.com/song.mp3")).toBe(true);
+    expect(isDirectCastableUrl("http://127.0.0.1:8765/proxy?url=a")).toBe(
+      false
+    );
+    expect(
+      isDirectCastableUrl("https://localhost/_capacitor_file_/a.mp3")
+    ).toBe(false);
+    expect(isDirectCastableUrl("file:///sdcard/a.mp3")).toBe(false);
+    expect(isDirectCastableUrl("content://media/external/audio/1")).toBe(false);
+  });
+
+  it("prepareCastStream handles direct, proxy, and bypassProxy modes", async () => {
+    mockRegisterCastStream.mockResolvedValue({
+      proxyUrl: "http://192.168.1.10:8766/cast/abc.mp3",
+      lanIp: "192.168.1.10",
+      port: 8766,
+      streamId: "abc",
+      vpnActive: true,
+    });
+
+    const direct = await prepareCastStream(
+      "https://cdn.example.com/a.mp3",
+      false
+    );
+    expect(direct).toEqual({
+      url: "https://cdn.example.com/a.mp3",
+      viaProxy: false,
+    });
+
+    const proxied = await prepareCastStream(
+      "https://cdn.example.com/a.mp3",
+      true
+    );
+    expect(proxied).toEqual({
+      url: "http://192.168.1.10:8766/cast/abc.mp3",
+      viaProxy: true,
+      streamId: "abc",
+      vpnActive: true,
+    });
+
+    const bypassed = await prepareCastStream(
+      "https://cdn.example.com/a.mp3",
+      true,
+      { startRatio: 0.5, forceNewStream: true, bypassProxy: true }
+    );
+    expect(bypassed).toEqual({
+      url: "https://cdn.example.com/a.mp3",
+      viaProxy: false,
+    });
+  });
+
+  it("getCastStreamStatus forwards stream status and safely swallows errors", async () => {
+    mockGetCastStreamStatus.mockResolvedValueOnce({
+      exists: true,
+      requestCount: 0,
+      lastUpstreamStatus: 0,
+      lastError: null,
+      vpnActive: true,
+      proxyRunning: true,
+    });
+    expect(await getCastStreamStatus("abc")).toEqual({
+      exists: true,
+      requestCount: 0,
+      lastUpstreamStatus: 0,
+      lastError: null,
+      vpnActive: true,
+      proxyRunning: true,
+    });
+
+    mockGetCastStreamStatus.mockRejectedValueOnce(new Error("unimplemented"));
+    expect(await getCastStreamStatus("abc")).toBeNull();
+  });
+
+  it("forces proxy registration with transcodeFlac for unsupported hardware", async () => {
+    expect(isFlacUnsupportedHardware("L05C")).toBe(true);
+    expect(isFlacUnsupportedHardware("S12")).toBe(false);
+    expect(isFlacUnsupportedHardware("S12", true)).toBe(true);
+    expect(
+      supportsCastStartOffset("https://cdn.example.com/a.flac", "flac", true)
+    ).toBe(true);
+
+    mockRegisterCastStream.mockResolvedValueOnce({
+      proxyUrl: "http://192.168.1.10:8766/cast/f1.m4a",
+      lanIp: "192.168.1.10",
+      port: 8766,
+      streamId: "f1",
+      vpnActive: false,
+    });
+
+    const prepared = await prepareCastStream(
+      "https://cdn.example.com/song.FLAC",
+      false,
+      { transcodeFlac: true, startRatio: 0.25, startTimeMs: 50000 }
+    );
+    expect(mockRegisterCastStream).toHaveBeenCalledWith({
+      url: "https://cdn.example.com/song.FLAC",
+      startRatio: 0.25,
+      startTimeMs: 50000,
+      transcodeFlac: true,
+    });
+    expect(prepared.url).toBe("http://192.168.1.10:8766/cast/f1.m4a");
+    expect(prepared.viaProxy).toBe(true);
+  });
+
+  it("fetchXiaomiUserProfile fetches nickname and https avatar for numeric userId", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        code: 0,
+        data: {
+          list: [
+            {
+              userId: 1428195422,
+              miliaoNick: "测试用户",
+              miliaoIcon: "http://cdn.cnbj1.fds.api.mi-img.com/avatar.jpg",
+            },
+          ],
+        },
+      }),
+    } as Response);
+
+    try {
+      await expect(
+        fetchXiaomiUserProfile("cUserId_encrypted")
+      ).resolves.toBeNull();
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      await expect(fetchXiaomiUserProfile("1428195422")).resolves.toEqual({
+        nickname: "测试用户",
+        avatarUrl: "https://cdn.cnbj1.fds.api.mi-img.com/avatar.jpg",
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

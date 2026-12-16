@@ -574,7 +574,24 @@ export function MusicTrackList({
         : null;
     if (ro) {
       if (internalRef.current) ro.observe(internalRef.current);
-      if (scrollContainerRef.current) ro.observe(scrollContainerRef.current);
+      const sc = scrollContainerRef.current;
+      if (sc) {
+        ro.observe(sc);
+        // 监听滚动容器下的内容包装层/上方头部（如专辑简介展开），尺寸变化时同步更新 scrollMargin
+        for (const child of Array.from(sc.children)) {
+          ro.observe(child);
+        }
+      }
+      const listParent = internalRef.current?.parentElement;
+      if (listParent && listParent !== sc) {
+        ro.observe(listParent);
+        if (listParent.previousElementSibling) {
+          ro.observe(listParent.previousElementSibling);
+        }
+      }
+      if (internalRef.current?.previousElementSibling) {
+        ro.observe(internalRef.current.previousElementSibling);
+      }
     }
     return () => {
       cancelAnimationFrame(raf);

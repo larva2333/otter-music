@@ -45,7 +45,7 @@ const tabReclickMocks = vi.hoisted(() => ({
 
 vi.mock("@/hooks/use-tab-reclick", () => ({
   useTabReclick: (_tabId: string, handler: () => void) => {
-    tabReclickMocks.handlers.push(handler);
+    tabReclickMocks.handlers[0] = handler;
   },
 }));
 
@@ -80,6 +80,19 @@ vi.mock("@/lib/netease/netease-api", () => ({
   getArtistList: vi.fn().mockResolvedValue([]),
   getTopArtists: vi.fn().mockResolvedValue([]),
   getArtist: vi.fn().mockResolvedValue(null),
+  getSimiSongs: vi.fn().mockResolvedValue([]),
+  getPersonalFmSongs: vi.fn().mockResolvedValue([]),
+  getPlayRecord: vi.fn().mockResolvedValue([]),
+}));
+
+vi.mock("@/lib/netease/netease-recommend", () => ({
+  getPersonalizedRecommendSongs: vi.fn().mockResolvedValue({
+    tracks: [],
+    personalized: false,
+    usedSeedCount: 0,
+  }),
+  getTrackIdentityKey: (t: { id: string; source: string }) =>
+    `${t.source}_${t.id}`,
 }));
 
 vi.mock("@/components/MusicPlaylistView", () => ({

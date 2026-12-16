@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useRef,
   useState,
   useCallback,
   type ReactNode,
@@ -7,14 +8,18 @@ import {
 } from "react";
 import {
   getDailyRecommendSongs,
-  getShuffledRecommendSongs,
   getRecommendPlaylists,
 } from "@/lib/netease/netease-api";
+import {
+  getPersonalizedRecommendSongs,
+  getTrackIdentityKey,
+} from "@/lib/netease/netease-recommend";
 import { Button } from "@/components/ui/button";
 import { Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useNavigate } from "react-router-dom";
 import { useMusicStore } from "@/store/music-store";
+import { useHistoryStore } from "@/store/history-store";
 import { useMarketSession } from "@/store/session/market-session";
 import { useNeteaseStore } from "@/store/netease-store";
 import { PlaylistGrid } from "./PlaylistGrid";
@@ -81,21 +86,55 @@ export function RecommendSection({
 }: MarketSectionProps = {}) {
   const navigate = useNavigate();
   const cookie = useNeteaseStore((s) => s.cookie);
+  const userId = useNeteaseStore((s) => s.user?.userId ?? null);
   const currentTrackId = useMusicStore((s) => s.queue[s.currentIndex]?.id);
   const isPlaying = useMusicStore((s) => s.isPlaying);
   const { mineData, setMineData } = useMarketSession();
 
-  // 单曲推荐：cachedFetch 有 1h 磁盘缓存；下拉刷新走「换一批」（随机推荐歌单）
+  // 单曲推荐：结合本地常听+喜欢+网易听歌记录相似推歌；下拉「换一批」轮换常听种子与私人 FM
   const [dailyTracks, setDailyTracks] = useState<MusicTrack[]>([]);
   const [dailyLoading, setDailyLoading] = useState(false);
   const [dailyError, setDailyError] = useState<string | null>(null);
   const [dailyShuffled, setDailyShuffled] = useState(false);
+  const batchIndexRef = useRef(0);
+  const shownKeysRef = useRef<Set<string>>(new Set());
+  const latestTracksRef = useRef<MusicTrack[]>([]);
+
+  const fetchSongBatch = useCallback(
+    async (batchIndex: number) => {
+      const { history, playCounts } = useHistoryStore.getState();
+      const favorites = useMusicStore.getState().favorites;
+      const result = await getPersonalizedRecommendSongs({
+        cookie,
+        userId,
+        history,
+        playCounts,
+        favorites,
+        batchIndex,
+        excludeKeys: batchIndex > 0 ? shownKeysRef.current : undefined,
+        previousCandidates:
+          batchIndex > 0 ? latestTracksRef.current : undefined,
+      });
+
+      if (shownKeysRef.current.size > 150) {
+        shownKeysRef.current.clear();
+      }
+      for (const t of result.tracks) {
+        shownKeysRef.current.add(getTrackIdentityKey(t));
+      }
+      latestTracksRef.current = result.tracks;
+      return result.tracks;
+    },
+    [cookie, userId]
+  );
 
   const loadDailySongs = useCallback(async () => {
     setDailyError(null);
     setDailyLoading(true);
+    batchIndexRef.current = 0;
+    shownKeysRef.current.clear();
     try {
-      const tracks = await getDailyRecommendSongs(cookie);
+      const tracks = await fetchSongBatch(0);
       setDailyTracks(tracks);
       setDailyShuffled(false);
     } catch (err) {
@@ -108,15 +147,17 @@ export function RecommendSection({
     } finally {
       setDailyLoading(false);
     }
-  }, [cookie]);
+  }, [fetchSongBatch]);
 
-  // 换一批：随机推荐歌单的歌曲。失败时回落到日推缓存
+  // 换一批：轮换下一批常听种子 + 二跳相似 + 私人 FM。失败时回落到日推缓存
   const shuffleDailySongs = useCallback(async () => {
     setDailyError(null);
     setDailyLoading(true);
+    const nextBatch = batchIndexRef.current + 1;
     try {
-      const tracks = await getShuffledRecommendSongs(cookie);
+      const tracks = await fetchSongBatch(nextBatch);
       if (tracks.length === 0) throw new Error("no tracks");
+      batchIndexRef.current = nextBatch;
       setDailyTracks(tracks);
       setDailyShuffled(true);
     } catch (err) {
@@ -131,7 +172,7 @@ export function RecommendSection({
     } finally {
       setDailyLoading(false);
     }
-  }, [cookie]);
+  }, [cookie, fetchSongBatch]);
 
   // 歌单推荐：复用 market session 缓存；游客也能拉（resolveRequestCookie 兜底游客 cookie）
   const recommendPlaylists = mineData.recommend;

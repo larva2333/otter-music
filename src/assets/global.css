@@ -616,3 +616,32 @@
     opacity: 0.65;
   }
 }
+
+/* Vaul 抽屉动画统一优化：
+   1. 原生 0.5s + cubic-bezier(0.32, 0.72, 0, 1) 前 120ms 冲完约 80% 位移、后 380ms 极慢拖尾，
+      在高度较高的抽屉（歌曲菜单、播放列表/最近播放、评论等）上叠加首帧合成开销，会呈现「先跳一段再慢展一段」；
+      改为 280ms 均匀减速曲线，与全站页面转场保持同一节奏；
+   2. 默认 bottom::after 高 200%（近两倍屏幕高的纹理），缩减到 80px 即可兜住拖拽回弹留白，大幅降低 WebView 首帧合成卡顿。 */
+[data-vaul-drawer] {
+  transition-duration: 0.28s !important;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+  animation-duration: 0.28s !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+[data-vaul-overlay] {
+  animation-duration: 0.28s !important;
+  animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1) !important;
+}
+
+[data-vaul-drawer][data-vaul-drawer-direction="bottom"]::after {
+  height: 80px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-vaul-drawer],
+  [data-vaul-overlay] {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Copy, LogOut, User, Loader2 } from "lucide-react";
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
+import { AccountRowAction } from "./AccountRowAction";
 import {
   Drawer,
   DrawerContent,
@@ -92,24 +92,13 @@ export function QqMusicLogin() {
             : "登录后可播放 VIP 歌曲"
         }
         action={
-          user ? (
-            <Avatar
-              className="h-10 w-10 cursor-pointer transition-opacity hover:opacity-80"
-              onClick={() => setOpen(true)}
-            >
-              <AvatarImage src={user.avatarUrl} />
-              <AvatarFallback>{user.nickname?.[0] || "Q"}</AvatarFallback>
-            </Avatar>
-          ) : (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setOpen(true)}
-              className="h-7 gap-1.5 px-3 text-xs"
-            >
-              登录
-            </Button>
-          )
+          <AccountRowAction
+            loggedIn={Boolean(user)}
+            avatarUrl={user?.avatarUrl}
+            alt={user?.nickname}
+            fallback={user?.nickname?.[0] || "Q"}
+            onClick={() => setOpen(true)}
+          />
         }
       />
 

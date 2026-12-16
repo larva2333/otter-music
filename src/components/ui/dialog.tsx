@@ -6,10 +6,12 @@ import { XIcon } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 import { useScrimSystemBars } from "@/hooks/useScrimSystemBars";
+import { useModalPointerEventsCleanup } from "./modal-cleanup";
 
 function Dialog({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Root>) {
+  useModalPointerEventsCleanup(props.open);
   return <DialogPrimitive.Root data-slot="dialog" {...props} />;
 }
 

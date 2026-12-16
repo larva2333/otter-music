@@ -19,6 +19,8 @@ export interface XiaoAiAuth {
   serviceToken: string;
   passToken?: string;
   deviceId?: string;
+  nickname?: string;
+  avatarUrl?: string;
 }
 
 export type XiaoAiCastingState =
@@ -51,6 +53,7 @@ interface XiaoAiState {
 
 interface XiaoAiActions {
   setAuth: (auth: XiaoAiAuth | null) => void;
+  setProfile: (profile: { nickname?: string; avatarUrl?: string }) => void;
   logout: () => void;
   setDevices: (devices: XiaoAiDevice[]) => void;
   setSelectedDeviceId: (deviceId: string | null) => void;
@@ -81,7 +84,29 @@ export const useXiaoAiStore = create<XiaoAiState & XiaoAiActions>()(
       speakerPausedByMute: false,
       lastError: null,
 
-      setAuth: (auth) => set({ auth, lastError: null }),
+      setAuth: (auth) =>
+        set((state) => ({
+          auth:
+            auth && state.auth && state.auth.userId === auth.userId
+              ? {
+                  ...auth,
+                  nickname: auth.nickname ?? state.auth.nickname,
+                  avatarUrl: auth.avatarUrl ?? state.auth.avatarUrl,
+                }
+              : auth,
+          lastError: null,
+        })),
+      setProfile: (profile) =>
+        set((state) => {
+          if (!state.auth) return state;
+          return {
+            auth: {
+              ...state.auth,
+              ...(profile.nickname ? { nickname: profile.nickname } : {}),
+              ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
+            },
+          };
+        }),
       logout: () =>
         set({
           auth: null,

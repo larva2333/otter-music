@@ -77,6 +77,7 @@ public class MainActivity extends BridgeActivity {
         useTransientSystemBars();
         applyWebViewBackground();
         allowMixedContentAudio();
+        allowBackgroundMediaPlayback();
         disableWebViewOverscroll();
     }
 
@@ -115,6 +116,13 @@ public class MainActivity extends BridgeActivity {
         if (getBridge() == null || getBridge().getWebView() == null) return;
         getBridge().getWebView().getSettings()
             .setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+    }
+
+    /** 避免后台/锁屏自动切歌或保活音轨重播时被 WebView 手势策略拦截 */
+    private void allowBackgroundMediaPlayback() {
+        if (getBridge() == null || getBridge().getWebView() == null) return;
+        getBridge().getWebView().getSettings()
+            .setMediaPlaybackRequiresUserGesture(false);
     }
 
     private void applyWebViewBackground() {

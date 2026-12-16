@@ -6,7 +6,8 @@ import type { XiaoAiPlayStatus } from "@/lib/xiaoai/mina-client";
 
 const {
   playByUrlMock,
-  prepareCastUrlMock,
+  prepareCastStreamMock,
+  getCastStreamStatusMock,
   playerGetStatusMock,
   playerSetLoopMock,
   playerPlayMock,
@@ -16,9 +17,13 @@ const {
   playerSetVolumeMock,
   probeStreamUrlMock,
   setVolumeKeyCaptureMock,
+  setCastKeepAliveMock,
+  toastMock,
+  castTickListeners,
 } = vi.hoisted(() => ({
   playByUrlMock: vi.fn(),
-  prepareCastUrlMock: vi.fn(),
+  prepareCastStreamMock: vi.fn(),
+  getCastStreamStatusMock: vi.fn(),
   playerGetStatusMock: vi.fn(),
   playerSetLoopMock: vi.fn(),
   playerPlayMock: vi.fn(),
@@ -28,6 +33,13 @@ const {
   playerSetVolumeMock: vi.fn(),
   probeStreamUrlMock: vi.fn(),
   setVolumeKeyCaptureMock: vi.fn(),
+  setCastKeepAliveMock: vi.fn(),
+  toastMock: Object.assign(vi.fn(), {
+    error: vi.fn(),
+    success: vi.fn(),
+    dismiss: vi.fn(),
+  }),
+  castTickListeners: new Set<(event: { ts: number }) => void>(),
 }));
 
 vi.mock("@/lib/storage-adapter", () => ({
@@ -51,26 +63,60 @@ vi.mock("@/lib/music-api", () => ({
 }));
 
 vi.mock("react-hot-toast", () => ({
-  default: { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() },
+  default: toastMock,
 }));
 
 vi.mock("@/plugins/xiaoai", () => ({
   isXiaoAiSupported: () => true,
+  isCastKeepAliveSupported: () => true,
+  isCastTickListenerSupported: () => true,
+  isCastStreamStatusSupported: () => true,
   XiaoAi: {
     probeStreamUrl: probeStreamUrlMock,
     stopCastProxy: vi.fn().mockResolvedValue(undefined),
     registerCastStream: vi.fn(),
+    getCastStreamStatus: getCastStreamStatusMock,
     getConversations: vi.fn().mockResolvedValue([]),
     requestMinaApi: vi.fn(),
     setVolumeKeyCapture: setVolumeKeyCaptureMock.mockResolvedValue(undefined),
+    setCastKeepAlive: setCastKeepAliveMock.mockResolvedValue(undefined),
+    addListener: vi.fn(
+      async (
+        eventName: string,
+        listenerFunc: (event: { ts: number }) => void
+      ) => {
+        if (eventName === "castTick") {
+          castTickListeners.add(listenerFunc);
+        }
+        return {
+          remove: async () => {
+            castTickListeners.delete(listenerFunc);
+          },
+        };
+      }
+    ),
   },
 }));
 
 vi.mock("@/lib/xiaoai/mina-client", () => ({
   getConversations: vi.fn().mockResolvedValue([]),
+  isDirectCastableUrl: (url: string) =>
+    /^https?:\/\//i.test(url) &&
+    !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(url),
   isFlacStreamUrl: () => false,
-  supportsCastStartOffset: (url: string) =>
-    /\.(mp3|m4a|mp4)(\?|$)/i.test(url) || /format[$=](mp3|m4a)/i.test(url),
+  isFlacUnsupportedHardware: (hardware?: string, force?: boolean) =>
+    Boolean(force || hardware === "L05C"),
+  shouldUsePlayMusicApi: (hardware?: string, force?: boolean) =>
+    Boolean(force || hardware === "L05C"),
+  supportsCastStartOffset: (
+    url: string,
+    _fmt?: string,
+    transcodeFlac = false
+  ) =>
+    (transcodeFlac && /\.flac(\?|$)/i.test(url)) ||
+    /\.(mp3|m4a|mp4)(\?|$)/i.test(url) ||
+    /format[$=](mp3|m4a)/i.test(url),
+  getCastStreamStatus: getCastStreamStatusMock,
   playByUrl: playByUrlMock,
   playerGetStatus: playerGetStatusMock,
   playerPause: playerPauseMock,
@@ -79,7 +125,7 @@ vi.mock("@/lib/xiaoai/mina-client", () => ({
   playerSetPosition: playerSetPositionMock,
   playerSetVolume: playerSetVolumeMock,
   playerStop: playerStopMock,
-  prepareCastUrl: prepareCastUrlMock,
+  prepareCastStream: prepareCastStreamMock,
   textToSpeech: vi.fn().mockResolvedValue(undefined),
 }));
 
@@ -174,6 +220,7 @@ describe("useXiaoAiCast speaker end / loop handling", () => {
     ).IS_REACT_ACT_ENVIRONMENT = true;
     vi.useFakeTimers();
     vi.clearAllMocks();
+    castTickListeners.clear();
     trackLoadDelayMs = 20;
     clearStreamProbeCache();
 
@@ -188,17 +235,49 @@ describe("useXiaoAiCast speaker end / loop handling", () => {
     playerSetPositionMock.mockResolvedValue(undefined);
     playerSetVolumeMock.mockResolvedValue(undefined);
     setVolumeKeyCaptureMock.mockResolvedValue(undefined);
+    setCastKeepAliveMock.mockResolvedValue(undefined);
+    getCastStreamStatusMock.mockResolvedValue(null);
     playByUrlMock.mockResolvedValue(undefined);
-    prepareCastUrlMock.mockImplementation(
+    prepareCastStreamMock.mockImplementation(
       async (
         url: string,
-        _proxyAll: boolean,
-        startRatio?: number,
-        forceNew?: boolean
-      ) =>
-        `${url}${startRatio && startRatio > 0 ? `?ratio=${startRatio}` : ""}${
-          forceNew ? "#fresh" : ""
-        }`
+        proxyAll: boolean,
+        opts?: {
+          startRatio?: number;
+          forceNewStream?: boolean;
+          bypassProxy?: boolean;
+        }
+      ) => {
+        if (opts?.bypassProxy) {
+          return { url, viaProxy: false };
+        }
+        const needsOffset = Boolean(
+          opts?.startRatio && opts.startRatio > 0.005
+        );
+        const isLocalOrLoopback =
+          url.startsWith("file://") ||
+          url.startsWith("content://") ||
+          url.includes("127.0.0.1") ||
+          url.includes("localhost");
+        if (
+          (opts as { transcodeFlac?: boolean } | undefined)?.transcodeFlac ||
+          needsOffset ||
+          opts?.forceNewStream ||
+          proxyAll ||
+          isLocalOrLoopback
+        ) {
+          const proxiedUrl = `${url}${needsOffset ? `?ratio=${opts?.startRatio}` : ""}${
+            opts?.forceNewStream ? "#fresh" : ""
+          }`;
+          return {
+            url: proxiedUrl,
+            viaProxy: true,
+            streamId: "stream-1",
+            vpnActive: false,
+          };
+        }
+        return { url, viaProxy: false };
+      }
     );
 
     useXiaoAiStore.setState({
@@ -312,9 +391,11 @@ describe("useXiaoAiCast speaker end / loop handling", () => {
     expect(useMusicStore.getState().currentAudioTime).toBe(0);
 
     const lastPrepare =
-      prepareCastUrlMock.mock.calls[prepareCastUrlMock.mock.calls.length - 1];
-    expect(lastPrepare[2]).toBe(0);
-    expect(lastPrepare[3]).toBe(true);
+      prepareCastStreamMock.mock.calls[
+        prepareCastStreamMock.mock.calls.length - 1
+      ];
+    expect(lastPrepare[2]?.startRatio).toBe(0);
+    expect(lastPrepare[2]?.forceNewStream).toBe(true);
 
     const lastPlay =
       playByUrlMock.mock.calls[playByUrlMock.mock.calls.length - 1];
@@ -369,7 +450,8 @@ describe("useXiaoAiCast speaker end / loop handling", () => {
 
     await advance(1000);
     const later = useMusicStore.getState().currentAudioTime;
-    expect(later).toBeGreaterThanOrEqual(1.55);
+    // 250ms tick 与 poll 时间差可能停在 anchor + 0.95s，JS 中 0.6 + 0.95 === 1.5499999999999998
+    expect(later).toBeGreaterThanOrEqual(1.54);
     expect(later).toBeLessThanOrEqual(1.75);
     unmount();
   });
@@ -437,8 +519,11 @@ describe("useXiaoAiCast speaker end / loop handling", () => {
       "https://cdn.example.com/a.m4a?ratio=0.2"
     );
     // startRatio 用于比例，startTimeMs 给服务端精确裁剪时间点
-    expect(prepareCastUrlMock.mock.calls[0][2]).toBeCloseTo(0.2, 3);
-    expect(prepareCastUrlMock.mock.calls[0][4]).toBe(40000);
+    expect(prepareCastStreamMock.mock.calls[0][2]?.startRatio).toBeCloseTo(
+      0.2,
+      3
+    );
+    expect(prepareCastStreamMock.mock.calls[0][2]?.startTimeMs).toBe(40000);
     expect(playerSetPositionMock).not.toHaveBeenCalled();
     unmount();
   });
@@ -457,7 +542,7 @@ describe("useXiaoAiCast speaker end / loop handling", () => {
     expect(playByUrlMock.mock.calls[0][1]).toBe(
       "https://cdn.example.com/a.flac"
     );
-    expect(prepareCastUrlMock.mock.calls[0][2]).toBe(0);
+    expect(prepareCastStreamMock.mock.calls[0][2]?.startRatio).toBe(0);
 
     // 音箱开始播放后发原生跳转到 40s
     status = { status: 1, positionMs: 300, durationMs: 200000 };
@@ -979,6 +1064,555 @@ describe("useXiaoAiCast speaker end / loop handling", () => {
     expect(playerSetVolumeMock).toHaveBeenCalledWith("d1", 5);
     expect(playerPlayMock).toHaveBeenCalledWith("d1");
     expect(useXiaoAiStore.getState().castingState).toBe("playing");
+    unmount();
+  });
+
+  it("enables native cast keep-alive while playing and releases on pause or stop", async () => {
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+
+    expect(setCastKeepAliveMock).toHaveBeenCalledWith({
+      enabled: true,
+      intervalMs: 2000,
+    });
+
+    // 暂停播放后释放保活
+    await act(async () => {
+      useMusicStore.getState().setIsPlaying(false);
+    });
+    await flush();
+    expect(setCastKeepAliveMock).toHaveBeenLastCalledWith({
+      enabled: false,
+      intervalMs: 2000,
+    });
+
+    // 恢复播放重新开启保活
+    await act(async () => {
+      useMusicStore.getState().setIsPlaying(true);
+    });
+    await flush();
+    expect(setCastKeepAliveMock).toHaveBeenLastCalledWith({
+      enabled: true,
+      intervalMs: 2000,
+    });
+
+    // 关闭投放释放保活
+    await act(async () => {
+      useXiaoAiStore.getState().setCastEnabled(false);
+    });
+    await flush();
+    expect(setCastKeepAliveMock).toHaveBeenLastCalledWith({
+      enabled: false,
+      intervalMs: 2000,
+    });
+    unmount();
+  });
+
+  it("polls and advances to next track via native castTick when JS timers are throttled", async () => {
+    const emitCastTick = async () => {
+      await act(async () => {
+        const ts = Date.now();
+        castTickListeners.forEach((cb) => cb({ ts }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+    expect(playByUrlMock).toHaveBeenCalledTimes(1);
+    expect(castTickListeners.size).toBe(1);
+
+    // 推进墙钟但不推进 JS 定时器（模拟锁屏后 WebView 定时器被深度节流）
+    status = { status: 1, positionMs: 1000, durationMs: 200000 };
+    vi.setSystemTime(Date.now() + 1000);
+    await emitCastTick();
+    expect(useXiaoAiStore.getState().castingState).toBe("playing");
+
+    // 接近曲尾，继续由原生心跳驱动轮询
+    status = { status: 1, positionMs: 199000, durationMs: 200000 };
+    vi.setSystemTime(Date.now() + 2600);
+    await emitCastTick();
+    expect(useMusicStore.getState().currentIndex).toBe(0);
+
+    // 音箱播完停在 status=0：原生心跳在 900ms 后即可触发切下一首
+    status = { status: 0, positionMs: 0, durationMs: 200000 };
+    vi.setSystemTime(Date.now() + 5500);
+    await emitCastTick();
+    expect(useMusicStore.getState().currentIndex).toBe(1);
+
+    // 等加载器完成下一首取链后推流
+    await advance(50);
+    expect(playByUrlMock).toHaveBeenCalledTimes(2);
+    expect(playByUrlMock.mock.calls[1][1]).toBe(
+      "https://cdn.example.com/b.mp3"
+    );
+    unmount();
+  });
+
+  it("advances even when delayed polling misses the last-8s window before speaker rewinds or pauses at 0", async () => {
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+
+    // 起播同步
+    status = { status: 1, positionMs: 1000, durationMs: 200000 };
+    await advance(6100);
+
+    // 上次观测停在 160s（尚未进入曲尾 8s 窗口）
+    status = { status: 1, positionMs: 160000, durationMs: 200000 };
+    await advance(3000);
+    expect(useMusicStore.getState().currentIndex).toBe(0);
+
+    // 模拟轮询因锁屏/网络卡顿延迟了 50s（推算已到 210s > 200s），音箱已经从头重播到 10s
+    status = { status: 1, positionMs: 10000, durationMs: 200000 };
+    vi.setSystemTime(Date.now() + 47000);
+    await advance(3000);
+    expect(useMusicStore.getState().currentIndex).toBe(1);
+
+    // 第二首起播后同样错过 8s 窗口，但音箱播完后报 status=2 & positionMs=0
+    await advance(50);
+    status = { status: 1, positionMs: 1000, durationMs: 200000 };
+    await advance(6100);
+    status = { status: 1, positionMs: 160000, durationMs: 200000 };
+    await advance(3000);
+
+    status = { status: 2, positionMs: 0, durationMs: 200000 };
+    vi.setSystemTime(Date.now() + 47000);
+    await advance(3000);
+    expect(useMusicStore.getState().currentIndex).toBe(0);
+    unmount();
+  });
+
+  it("advances when speaker pauses right at track end after full playback", async () => {
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+
+    status = { status: 1, positionMs: 1000, durationMs: 200000 };
+    await advance(6100);
+
+    // 音箱播完后停在 paused(status=2) 且位置停在曲尾 199s / 200s
+    status = { status: 2, positionMs: 199000, durationMs: 200000 };
+    await advance(3000);
+
+    expect(useMusicStore.getState().currentIndex).toBe(1);
+    await advance(50);
+    expect(playByUrlMock).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it("does not misclassify a long pause followed by resume as track end", async () => {
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+
+    status = { status: 1, positionMs: 1000, durationMs: 200000 };
+    await advance(6100);
+
+    // 播到 160s 时用户暂停
+    status = { status: 1, positionMs: 160000, durationMs: 200000 };
+    await advance(3000);
+
+    await act(async () => {
+      useMusicStore.getState().setIsPlaying(false);
+    });
+    await flush();
+    status = { status: 2, positionMs: 160000, durationMs: 200000 };
+
+    // 暂停 5 分钟后恢复播放（音箱位置在 158s 附近回落一点或仍在中途）
+    vi.setSystemTime(Date.now() + 5 * 60 * 1000);
+    await act(async () => {
+      useMusicStore.getState().setIsPlaying(true);
+    });
+    await flush();
+    status = { status: 1, positionMs: 158000, durationMs: 200000 };
+    await advance(3000);
+
+    // 不应误判播完切歌
+    expect(useMusicStore.getState().currentIndex).toBe(0);
+    unmount();
+  });
+
+  it("falls back to direct URL when proxy stream is unreachable under VPN (status=2)", async () => {
+    useXiaoAiStore.setState({ proxyAllStreams: true });
+    prepareCastStreamMock.mockImplementation(
+      async (
+        url: string,
+        proxyAll: boolean,
+        opts?: { bypassProxy?: boolean }
+      ) => {
+        if (opts?.bypassProxy || !proxyAll) {
+          return { url, viaProxy: false };
+        }
+        return {
+          url: "http://192.168.1.10:8766/cast/s1.mp3",
+          viaProxy: true,
+          streamId: "s1",
+          vpnActive: true,
+        };
+      }
+    );
+    getCastStreamStatusMock.mockResolvedValue({
+      exists: true,
+      requestCount: 0,
+      lastUpstreamStatus: 0,
+      lastError: null,
+      vpnActive: true,
+      proxyRunning: true,
+    });
+    status = { status: 2, positionMs: 0, durationMs: 200000 };
+
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+
+    // 首次走局域网代理地址
+    expect(playByUrlMock).toHaveBeenCalledTimes(1);
+    expect(playByUrlMock.mock.calls[0][1]).toBe(
+      "http://192.168.1.10:8766/cast/s1.mp3"
+    );
+
+    // 2s 后检测到代理未被音箱请求（requestCount=0, vpnActive=true），自动降级直链重推
+    await advance(2500);
+    expect(playerStopMock).toHaveBeenCalledWith("d1");
+    expect(playByUrlMock).toHaveBeenCalledTimes(2);
+    expect(playByUrlMock.mock.calls[1][1]).toBe(
+      "https://cdn.example.com/a.mp3"
+    );
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.stringContaining("VPN"),
+      expect.objectContaining({ id: "xiaoai-proxy-fallback" })
+    );
+    unmount();
+  });
+
+  it("falls back to direct URL when speaker stays buffering at positionMs=0 with unreachable proxy", async () => {
+    useXiaoAiStore.setState({ proxyAllStreams: true });
+    prepareCastStreamMock.mockImplementation(
+      async (
+        url: string,
+        proxyAll: boolean,
+        opts?: { bypassProxy?: boolean }
+      ) => {
+        if (opts?.bypassProxy || !proxyAll) {
+          return { url, viaProxy: false };
+        }
+        return {
+          url: "http://192.168.1.10:8766/cast/s2.mp3",
+          viaProxy: true,
+          streamId: "s2",
+          vpnActive: false,
+        };
+      }
+    );
+    getCastStreamStatusMock.mockResolvedValue({
+      exists: true,
+      requestCount: 0,
+      lastUpstreamStatus: 0,
+      lastError: null,
+      vpnActive: false,
+      proxyRunning: true,
+    });
+    // 音箱一直卡在 status=1, positionMs=0 缓冲拉流失败态
+    status = { status: 1, positionMs: 0, durationMs: 200000 };
+
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+    expect(playByUrlMock).toHaveBeenCalledTimes(1);
+
+    await advance(2500);
+    expect(playByUrlMock).toHaveBeenCalledTimes(2);
+    expect(playByUrlMock.mock.calls[1][1]).toBe(
+      "https://cdn.example.com/a.mp3"
+    );
+    unmount();
+  });
+
+  it("falls back to direct URL when proxy upstream returns HTTP 403", async () => {
+    useXiaoAiStore.setState({ proxyAllStreams: true });
+    prepareCastStreamMock.mockImplementation(
+      async (
+        url: string,
+        proxyAll: boolean,
+        opts?: { bypassProxy?: boolean }
+      ) => {
+        if (opts?.bypassProxy || !proxyAll) {
+          return { url, viaProxy: false };
+        }
+        return {
+          url: "http://192.168.1.10:8766/cast/s3.mp3",
+          viaProxy: true,
+          streamId: "s3",
+          vpnActive: false,
+        };
+      }
+    );
+    getCastStreamStatusMock.mockResolvedValue({
+      exists: true,
+      requestCount: 1,
+      lastUpstreamStatus: 403,
+      lastError: "HTTP 403",
+      vpnActive: false,
+      proxyRunning: true,
+    });
+    status = { status: 2, positionMs: 0, durationMs: 200000 };
+
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+
+    await advance(2500);
+    expect(playByUrlMock).toHaveBeenCalledTimes(2);
+    expect(playByUrlMock.mock.calls[1][1]).toBe(
+      "https://cdn.example.com/a.mp3"
+    );
+    unmount();
+  });
+
+  it("skips proxy for subsequent tracks in the same session and restores proxy after re-enabling cast", async () => {
+    useXiaoAiStore.setState({ proxyAllStreams: true });
+    prepareCastStreamMock.mockImplementation(
+      async (
+        url: string,
+        proxyAll: boolean,
+        opts?: { bypassProxy?: boolean }
+      ) => {
+        if (opts?.bypassProxy || !proxyAll) {
+          return { url, viaProxy: false };
+        }
+        return {
+          url: `http://192.168.1.10:8766/cast/${url.includes("a.mp3") ? "a" : "b"}.mp3`,
+          viaProxy: true,
+          streamId: "s-sess",
+          vpnActive: true,
+        };
+      }
+    );
+    getCastStreamStatusMock.mockResolvedValue({
+      exists: true,
+      requestCount: 0,
+      lastUpstreamStatus: 0,
+      lastError: null,
+      vpnActive: true,
+      proxyRunning: true,
+    });
+    status = { status: 2, positionMs: 0, durationMs: 200000 };
+
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+
+    // 首曲降级直链
+    await advance(2500);
+    expect(playByUrlMock).toHaveBeenLastCalledWith(
+      "d1",
+      "https://cdn.example.com/a.mp3",
+      "L05C",
+      true
+    );
+
+    // 同会话切到下一首：直接跳过代理推直链
+    await act(async () => {
+      useMusicStore.getState().setCurrentIndexAndPlay(1);
+    });
+    await advance(50);
+    expect(playByUrlMock).toHaveBeenLastCalledWith(
+      "d1",
+      "https://cdn.example.com/b.mp3",
+      "L05C",
+      true
+    );
+
+    // 关闭投放再重新开启：恢复尝试代理
+    await act(async () => {
+      useXiaoAiStore.getState().setCastEnabled(false);
+    });
+    await flush();
+    await act(async () => {
+      useXiaoAiStore.getState().setCastEnabled(true);
+    });
+    await flush();
+    expect(playByUrlMock).toHaveBeenLastCalledWith(
+      "d1",
+      "http://192.168.1.10:8766/cast/b.mp3",
+      "L05C",
+      true
+    );
+    unmount();
+  });
+
+  it("reports explicit error instead of looping repush when mandatory proxy stream is unreachable", async () => {
+    useMusicStore.setState({
+      currentAudioUrl: "file:///storage/emulated/0/Music/local.mp3",
+    });
+    prepareCastStreamMock.mockResolvedValue({
+      url: "http://192.168.1.10:8766/cast/local.mp3",
+      viaProxy: true,
+      streamId: "s-local",
+      vpnActive: true,
+    });
+    getCastStreamStatusMock.mockResolvedValue({
+      exists: true,
+      requestCount: 0,
+      lastUpstreamStatus: 0,
+      lastError: null,
+      vpnActive: true,
+      proxyRunning: true,
+    });
+    status = { status: 2, positionMs: 0, durationMs: 200000 };
+
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+    expect(playByUrlMock).toHaveBeenCalledTimes(1);
+
+    await advance(6000);
+    expect(playByUrlMock).toHaveBeenCalledTimes(1);
+    expect(getCastStreamStatusMock).toHaveBeenCalledTimes(1);
+    expect(useXiaoAiStore.getState().castingState).toBe("error");
+    expect(useXiaoAiStore.getState().lastError).toContain("VPN");
+    expect(toastMock.error).toHaveBeenCalledTimes(1);
+    expect(toastMock.error).toHaveBeenCalledWith(
+      expect.stringContaining("VPN"),
+      expect.objectContaining({ id: "xiaoai-proxy-error" })
+    );
+    unmount();
+  });
+
+  it("passes transcodeFlac when pushing local FLAC to FLAC-incompatible hardware (L05C)", async () => {
+    const minaClient = await import("@/lib/xiaoai/mina-client");
+    const spyFlac = vi
+      .spyOn(minaClient, "isFlacStreamUrl")
+      .mockImplementation((url: string) => /\.flac(\?|$)/i.test(url));
+    try {
+      useMusicStore.setState({
+        currentAudioUrl:
+          "https://localhost/_capacitor_file_/storage/emulated/0/Music/test.FLAC",
+      });
+      prepareCastStreamMock.mockResolvedValueOnce({
+        url: "http://192.168.0.103:8766/cast/f1.m4a",
+        viaProxy: true,
+        streamId: "f1",
+        vpnActive: false,
+      });
+
+      const audioRef = { current: document.createElement("audio") };
+      const unmount = renderCastHook(audioRef);
+      await flush();
+
+      expect(prepareCastStreamMock).toHaveBeenCalledWith(
+        "https://localhost/_capacitor_file_/storage/emulated/0/Music/test.FLAC",
+        false,
+        expect.objectContaining({ transcodeFlac: true })
+      );
+      expect(playByUrlMock).toHaveBeenCalledWith(
+        "d1",
+        "http://192.168.0.103:8766/cast/f1.m4a",
+        "L05C",
+        true
+      );
+      unmount();
+    } finally {
+      spyFlac.mockRestore();
+    }
+  });
+
+  it("defers play nudge and repush while proxy is transcoding FLAC (processing=true)", async () => {
+    const minaClient = await import("@/lib/xiaoai/mina-client");
+    const spyFlac = vi
+      .spyOn(minaClient, "isFlacStreamUrl")
+      .mockImplementation((url: string) => /\.flac(\?|$)/i.test(url));
+    try {
+      useMusicStore.setState({
+        currentAudioUrl:
+          "https://localhost/_capacitor_file_/storage/emulated/0/Music/test.FLAC",
+      });
+      prepareCastStreamMock.mockResolvedValueOnce({
+        url: "http://192.168.0.103:8766/cast/f-proc.m4a",
+        viaProxy: true,
+        streamId: "f-proc",
+        vpnActive: false,
+      });
+      getCastStreamStatusMock.mockResolvedValue({
+        exists: true,
+        requestCount: 1,
+        lastUpstreamStatus: 0,
+        lastError: null,
+        vpnActive: false,
+        proxyRunning: true,
+        processing: true,
+      });
+      status = { status: 2, positionMs: 0, durationMs: 200000 };
+
+      const audioRef = { current: document.createElement("audio") };
+      const unmount = renderCastHook(audioRef);
+      await flush();
+
+      // 转码期间哪怕超过 5s 也不发 play nudge、也不发 stop 重推打断当前流
+      await advance(6000);
+      expect(playerPlayMock).not.toHaveBeenCalled();
+      expect(playerStopMock).not.toHaveBeenCalled();
+      expect(playByUrlMock).toHaveBeenCalledTimes(1);
+
+      // 转码完成并且音箱起播后，正常同步时间推进
+      getCastStreamStatusMock.mockResolvedValue({
+        exists: true,
+        requestCount: 1,
+        lastUpstreamStatus: 0,
+        lastError: null,
+        vpnActive: false,
+        proxyRunning: true,
+        processing: false,
+      });
+      status = { status: 1, positionMs: 500, durationMs: 200000 };
+      await advance(600);
+      expect(useMusicStore.getState().currentAudioTime).toBeGreaterThanOrEqual(
+        0.45
+      );
+      unmount();
+    } finally {
+      spyFlac.mockRestore();
+    }
+  });
+
+  it("does not trigger a duplicate playByUrl push when initial cast sets isPlaying from false to true", async () => {
+    useMusicStore.setState({
+      isPlaying: false,
+      currentAudioUrl: "https://cdn.example.com/online-first.mp3",
+      currentAudioTime: 0,
+    });
+
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+
+    expect(useMusicStore.getState().isPlaying).toBe(true);
+    expect(playByUrlMock).toHaveBeenCalledTimes(1);
+
+    await advance(500);
+    expect(playByUrlMock).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it("resyncs paused position accurately when paused offset exceeds 0.2s", async () => {
+    status = { status: 1, positionMs: 5000, durationMs: 240000 };
+    const audioRef = { current: document.createElement("audio") };
+    const unmount = renderCastHook(audioRef);
+    await flush();
+
+    await advance(3500);
+    expect(useMusicStore.getState().currentAudioTime).toBeGreaterThanOrEqual(5);
+
+    // 音箱暂停在 62.09s，而本地由于时钟偏移滞留在 61.50s（差距 0.59s，大于 0.2s 阈值）
+    status = { status: 2, positionMs: 62090, durationMs: 240000 };
+    useMusicStore.getState().setAudioCurrentTime(61.5);
+    await advance(3200);
+
+    expect(useMusicStore.getState().currentAudioTime).toBeCloseTo(62.09, 1);
     unmount();
   });
 });

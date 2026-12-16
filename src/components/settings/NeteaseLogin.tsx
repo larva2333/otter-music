@@ -19,7 +19,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { Textarea } from "@/components/ui/textarea";
-import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
+import { AccountRowAction } from "./AccountRowAction";
 import { SettingItem } from "./SettingItem";
 import { getQrKey, checkQrStatus, getMyInfo } from "@/lib/netease/netease-api";
 import type { UserProfile } from "@/lib/netease/netease-types";
@@ -229,28 +229,15 @@ export function NeteaseLogin() {
         title="网易云账号"
         subtitle={user ? user.nickname : "登录后可同步歌单"}
         action={
-          user ? (
-            <Avatar
-              className="h-10 w-10 cursor-pointer transition-opacity hover:opacity-80"
-              onClick={() => setShowUserDrawer(true)}
-            >
-              <AvatarImage src={user.avatarUrl} />
-              <AvatarFallback>{user.nickname?.[0]}</AvatarFallback>
-            </Avatar>
-          ) : (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={startLogin}
-              disabled={loading && loginMode === "qr"}
-              className="h-7 gap-1.5 px-3 text-xs"
-            >
-              {loading && loginMode === "qr" && (
-                <Loader2 className="mr-0.5 h-3 w-3 animate-spin" />
-              )}
-              登录
-            </Button>
-          )
+          <AccountRowAction
+            loggedIn={Boolean(user)}
+            avatarUrl={user?.avatarUrl}
+            alt={user?.nickname}
+            fallback={user?.nickname?.[0] || "网"}
+            onClick={() => (user ? setShowUserDrawer(true) : startLogin())}
+            loading={!user && loading && loginMode === "qr"}
+            disabled={!user && loading && loginMode === "qr"}
+          />
         }
       />
 

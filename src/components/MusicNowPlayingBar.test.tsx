@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 
 import { useMusicStore } from "@/store/music-store";
+import { useXiaoAiStore } from "@/store/xiaoai-store";
 import type { MusicTrack } from "@/types/music";
 import { MusicNowPlayingBar } from "./MusicNowPlayingBar";
 
@@ -62,6 +63,8 @@ describe("MusicNowPlayingBar", () => {
     skipToNextSpy = vi.fn();
     skipToPreviousSpy = vi.fn();
     coverColorMocks.colors = null;
+
+    useXiaoAiStore.setState({ castEnabled: false });
 
     useMusicStore.setState({
       queue: [sampleTrack],
@@ -1236,5 +1239,28 @@ describe("MusicNowPlayingBar", () => {
     });
 
     expect(togglePlaySpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("投放期间进度递增时，进度条与圆球过渡时长匹配 250ms 推进节奏", () => {
+    useXiaoAiStore.setState({ castEnabled: true });
+    useMusicStore.setState({
+      isPlaying: true,
+      currentAudioTime: 50,
+      duration: 100,
+    });
+    renderBar();
+
+    const fill = document.querySelector<HTMLElement>(
+      '[data-testid="now-playing-progress"]'
+    )!;
+    const thumbWrapper = document.querySelector<HTMLElement>(
+      '[data-testid="now-playing-progress-thumb"]'
+    )!.parentElement!;
+
+    act(() => {
+      useMusicStore.setState({ currentAudioTime: 50.25 });
+    });
+    expect(fill.style.transitionDuration).toBe("250ms, 150ms");
+    expect(thumbWrapper.style.transitionDuration).toBe("250ms");
   });
 });

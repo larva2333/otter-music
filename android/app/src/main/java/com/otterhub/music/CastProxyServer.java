@@ -1,30 +1,40 @@
 package com.otterhub.music;
 
+import android.media.AudioFormat;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
 import android.media.MediaMuxer;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.database.Cursor;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.os.Build;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.util.Log;
 
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.PushbackInputStream;
+import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.net.URL;
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -86,17 +96,38 @@ public class CastProxyServer extends NanoHTTPD {
         public final double startRatio;
         /** 精确起点（毫秒，按曲目时间轴）；M4A 重新封装的跳转时间以它为准 */
         public final double startTimeMs;
-        /** 按 startTimeMs 裁剪并重封装后的本地 M4A 缓存（懒生成） */
+        /** 若为 FLAC 且音箱不支持硬解，经原生转码为 M4A（AAC）后再下发 */
+        public final boolean transcodeFlac;
+        /** 按 startTimeMs 裁剪重封装后的本地 M4A 缓存（懒生成） */
         public volatile File remuxedFile;
         public volatile boolean remuxAttempted;
+        public volatile boolean processing;
         public final Object remuxLock = new Object();
+        /** FLAC 边转码边输出的 ADTS AAC 流式状态 */
+        public final Object streamLock = new Object();
+        public volatile File streamFile;
+        public volatile long streamReadyBytes = 0L;
+        public volatile boolean streamStarted = false;
+        public volatile boolean streamFinished = false;
+        public volatile boolean streamFailed = false;
+        /** 代理请求观测字段：音箱是否实际命中了本条代理流及上游结果 */
+        public volatile int requestCount = 0;
+        public volatile int lastUpstreamStatus = 0;
+        public volatile String lastError = null;
+        public volatile long lastRequestAtMs = 0L;
+        public volatile long durationMs = 0L;
 
         public StreamTarget(String url, Map<String, String> headers, String mimeType, double startRatio, double startTimeMs) {
+            this(url, headers, mimeType, startRatio, startTimeMs, false);
+        }
+
+        public StreamTarget(String url, Map<String, String> headers, String mimeType, double startRatio, double startTimeMs, boolean transcodeFlac) {
             this.url = url;
             this.headers = headers;
             this.mimeType = mimeType;
             this.startRatio = Math.max(0.0, Math.min(0.98, startRatio));
             this.startTimeMs = startTimeMs;
+            this.transcodeFlac = transcodeFlac;
         }
     }
 
@@ -135,13 +166,32 @@ public class CastProxyServer extends NanoHTTPD {
         return registerTarget(url, headers, mimeType, startRatio, -1);
     }
 
+    private static final int TRANSCODE_CACHE_MAX = 8;
+    /** 同源同起点的 FLAC 转码结果短时缓存，重播/重推直接复用不再重复编码 */
+    private static final Map<String, File> transcodedFlacCache = Collections.synchronizedMap(
+            new LinkedHashMap<String, File>(TRANSCODE_CACHE_MAX + 1, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, File> eldest) {
+                    return size() > TRANSCODE_CACHE_MAX;
+                }
+            }
+    );
+
     public String registerTarget(String url, Map<String, String> headers, String mimeType, double startRatio, double startTimeMs) {
+        return registerTarget(url, headers, mimeType, startRatio, startTimeMs, false);
+    }
+
+    public String registerTarget(String url, Map<String, String> headers, String mimeType, double startRatio, double startTimeMs, boolean transcodeFlac) {
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
-        StreamTarget target = new StreamTarget(url, headers, mimeType, startRatio, startTimeMs);
+        StreamTarget target = new StreamTarget(url, headers, mimeType, startRatio, startTimeMs, transcodeFlac);
         targets.put(id, target);
-        if (startRatio > 0.005
+        String ext = guessExtension(url, mimeType);
+        if (transcodeFlac && ".flac".equals(ext)) {
+            // 注册后立即预热/命中缓存并后台流式转 ADTS AAC，音箱请求到达后几十毫秒即可吐出首帧
+            ensureFlacStreamStarted(target);
+        } else if (startRatio > 0.005
                 && (url.startsWith("http://") || url.startsWith("https://"))
-                && ".mp3".equals(guessExtension(url, mimeType))) {
+                && ".mp3".equals(ext)) {
             // 注册后立刻后台预热远端布局：等音箱真正来拉流（几百毫秒后）时直接命中缓存，
             // 把探测耗时藏在小爱云端下发播放指令的往返里
             Thread warmup = new Thread(() -> resolveRemoteMp3Layout(target), "CastProxyLayoutWarmup");
@@ -149,6 +199,13 @@ public class CastProxyServer extends NanoHTTPD {
             warmup.start();
         }
         return id;
+    }
+
+    public StreamTarget getTarget(String id) {
+        if (id == null || id.isEmpty()) {
+            return null;
+        }
+        return targets.get(id);
     }
 
     @Override
@@ -175,12 +232,22 @@ public class CastProxyServer extends NanoHTTPD {
             return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "Stream expired");
         }
 
+        target.requestCount++;
+        target.lastRequestAtMs = System.currentTimeMillis();
+
         Log.i(TAG, "Incoming request: " + session.getMethod() + " " + uri + " (id=" + id + ")"
                 + " from " + session.getRemoteIpAddress()
                 + " range=" + session.getHeaders().get("range"));
 
         try {
             String ext = guessExtension(target.url, target.mimeType);
+            if (target.transcodeFlac && ".flac".equals(ext)) {
+                Response transcodedResp = serveFlacTranscodedStream(target, session);
+                if (transcodedResp != null) {
+                    return transcodedResp;
+                }
+                Log.w(TAG, "FLAC streaming transcode unavailable, falling back to original stream");
+            }
             if (target.startRatio > 0.005 && ".m4a".equals(ext)) {
                 // M4A 无法像 MP3 那样按字节切开（会丢 moov/文件头直接不可播）：
                 // 用系统 MediaExtractor 从目标时间点重新封装一份短 M4A 再按 Range 下发
@@ -197,6 +264,7 @@ public class CastProxyServer extends NanoHTTPD {
             }
             return proxyRemoteAudio(target, session);
         } catch (Exception e) {
+            target.lastError = e.getMessage();
             Log.e(TAG, "Cast proxy error for id=" + id, e);
             return newFixedLengthResponse(
                     Response.Status.INTERNAL_ERROR,
@@ -206,10 +274,31 @@ public class CastProxyServer extends NanoHTTPD {
         }
     }
 
+    private static String extractCapacitorLocalPath(String url) {
+        if (url == null) return null;
+        String prefixHttps = "https://localhost/_capacitor_file_/";
+        String prefixHttp = "http://localhost/_capacitor_file_/";
+        String rest = null;
+        if (url.startsWith(prefixHttps)) {
+            rest = url.substring(prefixHttps.length());
+        } else if (url.startsWith(prefixHttp)) {
+            rest = url.substring(prefixHttp.length());
+        }
+        if (rest == null) return null;
+        int q = rest.indexOf('?');
+        if (q >= 0) {
+            rest = rest.substring(0, q);
+        }
+        String decoded = Uri.decode(rest);
+        if (decoded == null || decoded.isEmpty()) return null;
+        return decoded.startsWith("/") ? decoded : "/" + decoded;
+    }
+
     private boolean isLocalTarget(String url) {
         return url.startsWith("file://")
                 || url.startsWith("content://")
-                || url.startsWith("/");
+                || url.startsWith("/")
+                || extractCapacitorLocalPath(url) != null;
     }
 
     private Response serveLocalAudio(StreamTarget target, IHTTPSession session) throws IOException {
@@ -233,7 +322,10 @@ public class CastProxyServer extends NanoHTTPD {
                 return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "Cannot open URI");
             }
         } else {
-            String path = rawUrl.startsWith("file://") ? Uri.parse(rawUrl).getPath() : rawUrl;
+            String capPath = extractCapacitorLocalPath(rawUrl);
+            String path = capPath != null
+                    ? capPath
+                    : (rawUrl.startsWith("file://") ? Uri.parse(rawUrl).getPath() : rawUrl);
             if (path == null) {
                 return newFixedLengthResponse(Response.Status.BAD_REQUEST, "text/plain", "Invalid file path");
             }
@@ -339,9 +431,10 @@ public class CastProxyServer extends NanoHTTPD {
 
             Map<String, String> reqHeaders = session.getHeaders();
             String range = reqHeaders.get("range");
+            boolean clientRequestedRange = range != null && range.startsWith("bytes=");
             long reqStart = 0;
             if (baseOffset > 0) {
-                if (range != null && range.startsWith("bytes=")) {
+                if (clientRequestedRange) {
                     String spec = range.substring("bytes=".length()).trim();
                     int dash = spec.indexOf('-');
                     if (dash > 0) {
@@ -374,6 +467,10 @@ public class CastProxyServer extends NanoHTTPD {
             connection.connect();
 
             int responseCode = connection.getResponseCode();
+            target.lastUpstreamStatus = responseCode;
+            if (responseCode >= 400) {
+                target.lastError = "HTTP " + responseCode;
+            }
             String contentType = connection.getContentType();
             if (contentType == null || contentType.isEmpty()
                     || "application/octet-stream".equalsIgnoreCase(contentType)) {
@@ -443,6 +540,10 @@ public class CastProxyServer extends NanoHTTPD {
             if (status == null) {
                 status = Response.Status.OK;
             }
+            if (baseOffset > 0 && !clientRequestedRange && responseCode == 206) {
+                // 上游因偏移 Range 返回 206，但音箱并未请求 Range：改回 200 OK 避免部分固件拒播
+                status = Response.Status.OK;
+            }
 
             Response response = effectiveLength > 0
                     ? newFixedLengthResponse(status, contentType, wrappedStream, effectiveLength)
@@ -456,9 +557,11 @@ public class CastProxyServer extends NanoHTTPD {
                 }
             }
             if (baseOffset > 0 && effectiveLength > 0 && responseCode == 206) {
-                long virtualTotal = Math.max(1, remoteTotal - baseOffset);
-                long virtualEnd = Math.min(virtualTotal - 1, reqStart + effectiveLength - 1);
-                response.addHeader("Content-Range", "bytes " + reqStart + "-" + virtualEnd + "/" + virtualTotal);
+                if (clientRequestedRange) {
+                    long virtualTotal = Math.max(1, remoteTotal - baseOffset);
+                    long virtualEnd = Math.min(virtualTotal - 1, reqStart + effectiveLength - 1);
+                    response.addHeader("Content-Range", "bytes " + reqStart + "-" + virtualEnd + "/" + virtualTotal);
+                }
             } else {
                 String contentRange = connection.getHeaderField("Content-Range");
                 if (contentRange != null) {
@@ -608,24 +711,35 @@ public class CastProxyServer extends NanoHTTPD {
         return found ? syncIdx : 0;
     }
 
-    // ===================== M4A 起点裁剪（系统 MediaExtractor 重封装） =====================
+    // ===================== M4A 起点裁剪 & FLAC->M4A 转码 =====================
 
-    private File getRemuxedTarget(StreamTarget target) {
-        synchronized (target.remuxLock) {
-            if (target.remuxedFile != null && target.remuxedFile.exists()) {
-                return target.remuxedFile;
-            }
-            if (target.remuxAttempted) return target.remuxedFile;
-            target.remuxAttempted = true;
+    private static final class OpenedExtractor {
+        final MediaExtractor extractor;
+        final File tempSource;
+        final int audioTrack;
+        final long durationUs;
+        final MediaFormat trackFormat;
 
-            MediaExtractor extractor = new MediaExtractor();
-            File tempSource = null;
-            File rawOut = null;
-            File fastOut = null;
-            MediaMuxer muxer = null;
-            try {
-                boolean opened = false;
-                if (isLocalTarget(target.url)) {
+        OpenedExtractor(MediaExtractor extractor, File tempSource, int audioTrack, long durationUs, MediaFormat trackFormat) {
+            this.extractor = extractor;
+            this.tempSource = tempSource;
+            this.audioTrack = audioTrack;
+            this.durationUs = durationUs;
+            this.trackFormat = trackFormat;
+        }
+    }
+
+    private OpenedExtractor openAudioExtractor(StreamTarget target, String fallbackExt) throws IOException {
+        MediaExtractor extractor = new MediaExtractor();
+        File tempSource = null;
+        try {
+            boolean opened = false;
+            if (isLocalTarget(target.url)) {
+                String capPath = extractCapacitorLocalPath(target.url);
+                if (capPath != null) {
+                    extractor.setDataSource(capPath);
+                    opened = true;
+                } else {
                     Uri uri = Uri.parse(target.url);
                     String scheme = uri.getScheme();
                     if ("content".equals(scheme)) {
@@ -638,75 +752,109 @@ public class CastProxyServer extends NanoHTTPD {
                             opened = true;
                         }
                     }
-                } else {
-                    Map<String, String> hdrs = new HashMap<>();
-                    if (target.headers != null) hdrs.putAll(target.headers);
+                }
+            } else {
+                Map<String, String> hdrs = new HashMap<>();
+                if (target.headers != null) hdrs.putAll(target.headers);
+                try {
+                    extractor.setDataSource(target.url, hdrs);
+                    opened = true;
+                } catch (Exception directErr) {
+                    Log.w(TAG, "Extractor URL open failed, downloading: " + directErr.getMessage());
+                    File dir = remuxDir();
+                    tempSource = new File(dir, "src_" + System.nanoTime() + fallbackExt);
+                    downloadToFile(target.url, target.headers, tempSource);
+                    extractor.release();
+                    extractor = new MediaExtractor();
+                    extractor.setDataSource(tempSource.getAbsolutePath());
+                    opened = true;
+                }
+            }
+            if (!opened) {
+                extractor.release();
+                return null;
+            }
+
+            int audioTrack = -1;
+            long durationUs = -1;
+            MediaFormat trackFormat = null;
+            for (int attempt = 0; attempt < 2 && audioTrack < 0; attempt++) {
+                if (attempt == 1) {
+                    if (isLocalTarget(target.url) || tempSource != null) break;
                     try {
-                        extractor.setDataSource(target.url, hdrs);
-                        opened = true;
-                    } catch (Exception directErr) {
-                        // 部分直链（重定向/鉴权/冷门站点）MediaExtractor 不能直接连，
-                        // 先落盘再交给它解封装
-                        Log.w(TAG, "M4A extractor URL open failed, downloading: " + directErr.getMessage());
                         File dir = remuxDir();
-                        tempSource = new File(dir, "src_" + System.nanoTime() + ".m4a");
+                        tempSource = new File(dir, "src_" + System.nanoTime() + fallbackExt);
                         downloadToFile(target.url, target.headers, tempSource);
                         extractor.release();
                         extractor = new MediaExtractor();
                         extractor.setDataSource(tempSource.getAbsolutePath());
-                        opened = true;
+                    } catch (Exception dlErr) {
+                        Log.w(TAG, "Extractor download fallback failed: " + dlErr.getMessage());
+                        break;
                     }
                 }
-                if (!opened) return null;
+                int trackCount = extractor.getTrackCount();
+                for (int i = 0; i < trackCount; i++) {
+                    MediaFormat fmt = extractor.getTrackFormat(i);
+                    String mime = fmt.getString(MediaFormat.KEY_MIME);
+                    if (mime != null && mime.startsWith("audio/")) {
+                        audioTrack = i;
+                        trackFormat = fmt;
+                        if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
+                            durationUs = fmt.getLong(MediaFormat.KEY_DURATION);
+                        }
+                        break;
+                    }
+                }
+            }
+            if (audioTrack < 0 || trackFormat == null) {
+                extractor.release();
+                if (tempSource != null && tempSource.exists()) tempSource.delete();
+                return null;
+            }
+            return new OpenedExtractor(extractor, tempSource, audioTrack, durationUs, trackFormat);
+        } catch (Exception e) {
+            try { extractor.release(); } catch (Exception ignored) {}
+            if (tempSource != null && tempSource.exists()) tempSource.delete();
+            if (e instanceof IOException) throw (IOException) e;
+            throw new IOException(e);
+        }
+    }
 
-                int audioTrack = -1;
-                long durationUs = -1;
-                for (int attempt = 0; attempt < 2 && audioTrack < 0; attempt++) {
-                    if (attempt == 1) {
-                        // 直连能打开但解析不出音轨（典型：服务器不支持 Range/分块流，媒体提取器无法定位 moov），
-                        // 整段下载到缓存再让 MediaExtractor 按本地文件解析
-                        if (isLocalTarget(target.url) || tempSource != null) break;
-                        try {
-                            File dir = remuxDir();
-                            tempSource = new File(dir, "src_" + System.nanoTime() + ".m4a");
-                            downloadToFile(target.url, target.headers, tempSource);
-                            extractor.release();
-                            extractor = new MediaExtractor();
-                            extractor.setDataSource(tempSource.getAbsolutePath());
-                        } catch (Exception dlErr) {
-                            Log.w(TAG, "M4A download fallback failed: " + dlErr.getMessage());
-                            break;
-                        }
-                    }
-                    int trackCount = extractor.getTrackCount();
-                    for (int i = 0; i < trackCount; i++) {
-                        MediaFormat fmt = extractor.getTrackFormat(i);
-                        String mime = fmt.getString(MediaFormat.KEY_MIME);
-                        if (mime != null && mime.startsWith("audio/")) {
-                            audioTrack = i;
-                            if (fmt.containsKey(MediaFormat.KEY_DURATION)) {
-                                durationUs = fmt.getLong(MediaFormat.KEY_DURATION);
-                            }
-                            break;
-                        }
-                    }
-                }
-                if (audioTrack < 0) {
+    private File getRemuxedTarget(StreamTarget target) {
+        synchronized (target.remuxLock) {
+            if (target.remuxedFile != null && target.remuxedFile.exists()) {
+                return target.remuxedFile;
+            }
+            if (target.remuxAttempted) return target.remuxedFile;
+            target.remuxAttempted = true;
+            target.processing = true;
+
+            OpenedExtractor opened = null;
+            File rawOut = null;
+            File fastOut = null;
+            MediaMuxer muxer = null;
+            try {
+                opened = openAudioExtractor(target, ".m4a");
+                if (opened == null) {
                     Log.w(TAG, "M4A remux: no audio track");
                     return null;
+                }
+                if (opened.durationUs > 0) {
+                    target.durationMs = opened.durationUs / 1000L;
                 }
 
                 long targetUs = target.startTimeMs > 0
                         ? Math.round(target.startTimeMs * 1000.0)
-                        : (durationUs > 0 ? Math.round(durationUs * target.startRatio) : 0);
-                if (durationUs > 0 && targetUs > durationUs - 500_000L) {
+                        : (opened.durationUs > 0 ? Math.round(opened.durationUs * target.startRatio) : 0);
+                if (opened.durationUs > 0 && targetUs > opened.durationUs - 500_000L) {
                     // 别跳到曲尾最后半秒（没内容可播）
-                    targetUs = Math.max(0, durationUs - 500_000L);
+                    targetUs = Math.max(0, opened.durationUs - 500_000L);
                 }
 
-                extractor.selectTrack(audioTrack);
-                extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
-                MediaFormat outFormat = extractor.getTrackFormat(audioTrack);
+                opened.extractor.selectTrack(opened.audioTrack);
+                opened.extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+                MediaFormat outFormat = opened.extractor.getTrackFormat(opened.audioTrack);
 
                 File dir = remuxDir();
                 cleanupOldRemuxFiles(dir);
@@ -721,21 +869,20 @@ public class CastProxyServer extends NanoHTTPD {
                 MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
                 long firstSampleUs = -1;
                 int sampleCount = 0;
-                boolean started = true;
                 while (true) {
-                    int size = extractor.readSampleData(buffer, 0);
+                    int size = opened.extractor.readSampleData(buffer, 0);
                     if (size < 0) break;
-                    long sampleUs = extractor.getSampleTime();
+                    long sampleUs = opened.extractor.getSampleTime();
                     if (sampleUs < 0) break;
                     if (firstSampleUs < 0) firstSampleUs = sampleUs;
                     info.offset = 0;
                     info.size = size;
                     info.presentationTimeUs = Math.max(0, sampleUs - firstSampleUs);
-                    info.flags = (extractor.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
+                    info.flags = (opened.extractor.getSampleFlags() & MediaExtractor.SAMPLE_FLAG_SYNC) != 0
                             ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0;
                     muxer.writeSampleData(outTrack, buffer, info);
                     sampleCount++;
-                    if (!extractor.advance()) break;
+                    if (!opened.extractor.advance()) break;
                 }
                 try {
                     muxer.stop();
@@ -762,13 +909,618 @@ public class CastProxyServer extends NanoHTTPD {
                 Log.e(TAG, "M4A remux failed", e);
                 return null;
             } finally {
+                target.processing = false;
                 try { if (muxer != null) muxer.release(); } catch (Exception ignored) {}
-                try { extractor.release(); } catch (Exception ignored) {}
-                if (tempSource != null && tempSource.exists()) tempSource.delete();
+                if (opened != null) {
+                    try { opened.extractor.release(); } catch (Exception ignored) {}
+                    if (opened.tempSource != null && opened.tempSource.exists()) opened.tempSource.delete();
+                }
                 if (rawOut != null && rawOut.exists() && rawOut != target.remuxedFile) rawOut.delete();
                 if (fastOut != null && fastOut.exists() && fastOut != target.remuxedFile) fastOut.delete();
             }
         }
+    }
+
+    private static String buildFlacCacheKey(StreamTarget target) {
+        long startKeyMs = target.startRatio > 0.005 && target.startTimeMs > 0
+                ? Math.round(target.startTimeMs)
+                : 0L;
+        return target.url + "|" + startKeyMs;
+    }
+
+    /**
+     * 确保 FLAC -> ADTS AAC 后台流式转码已启动（或直接命中已完成缓存）。
+     */
+    private void ensureFlacStreamStarted(StreamTarget target) {
+        synchronized (target.streamLock) {
+            if (target.streamStarted || target.streamFinished) {
+                return;
+            }
+            String cacheKey = buildFlacCacheKey(target);
+            if (target.startRatio <= 0.005 || target.startTimeMs > 0) {
+                File cached = transcodedFlacCache.get(cacheKey);
+                if (cached != null && cached.exists() && cached.length() > 0) {
+                    target.streamFile = cached;
+                    target.streamReadyBytes = cached.length();
+                    target.streamStarted = true;
+                    target.streamFinished = true;
+                    target.processing = false;
+                    target.streamLock.notifyAll();
+                    return;
+                }
+            }
+            target.streamStarted = true;
+            target.processing = true;
+        }
+        Thread worker = new Thread(() -> runFlacToAdtsStream(target), "CastProxyFlacStream");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    /**
+     * 将 FLAC 原生边转码边写为 ADTS AAC（audio/aac），无需等全曲编完或写 moov，
+     * 让 L05C/LX06 等不支持硬解 FLAC 的音箱在 ~50-150ms 内即可收到首帧开播。
+     */
+    private void runFlacToAdtsStream(StreamTarget target) {
+        long t0 = System.currentTimeMillis();
+        OpenedExtractor opened = null;
+        MediaCodec decoder = null;
+        MediaCodec encoder = null;
+        OutputStream adtsOut = null;
+        File aacOut = null;
+        boolean completed = false;
+        long[] writtenBytes = new long[]{0L};
+
+        try {
+            opened = openAudioExtractor(target, ".flac");
+            if (opened == null) {
+                Log.w(TAG, "FLAC transcode: no audio track");
+                return;
+            }
+            if (opened.durationUs > 0) {
+                target.durationMs = opened.durationUs / 1000L;
+            }
+            String inMime = opened.trackFormat.getString(MediaFormat.KEY_MIME);
+            if (inMime == null || inMime.isEmpty()) {
+                return;
+            }
+
+            long targetUs = 0;
+            if (target.startRatio > 0.005) {
+                targetUs = target.startTimeMs > 0
+                        ? Math.round(target.startTimeMs * 1000.0)
+                        : (opened.durationUs > 0 ? Math.round(opened.durationUs * target.startRatio) : 0);
+                if (opened.durationUs > 0 && targetUs > opened.durationUs - 500_000L) {
+                    targetUs = Math.max(0, opened.durationUs - 500_000L);
+                }
+            }
+            opened.extractor.selectTrack(opened.audioTrack);
+            if (targetUs > 0) {
+                opened.extractor.seekTo(targetUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC);
+            }
+
+            File dir = remuxDir();
+            cleanupOldRemuxFiles(dir);
+            aacOut = new File(dir, "flac2aac_" + Long.toHexString(System.nanoTime()) + ".aac");
+            adtsOut = new BufferedOutputStream(new FileOutputStream(aacOut), 16 * 1024);
+            target.streamFile = aacOut;
+
+            decoder = MediaCodec.createDecoderByType(inMime);
+            decoder.configure(opened.trackFormat, null, null, 0);
+            decoder.start();
+
+            int srcSampleRate = opened.trackFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)
+                    ? opened.trackFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) : 44100;
+            int srcChannels = opened.trackFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)
+                    ? opened.trackFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) : 2;
+            int srcPcmEncoding = AudioFormat.ENCODING_PCM_16BIT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                    && opened.trackFormat.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                srcPcmEncoding = opened.trackFormat.getInteger(MediaFormat.KEY_PCM_ENCODING);
+            }
+
+            MediaCodec.BufferInfo decInfo = new MediaCodec.BufferInfo();
+            MediaCodec.BufferInfo encInfo = new MediaCodec.BufferInfo();
+            boolean extractorExhausted = false;
+            boolean extractorEosSent = false;
+            boolean decoderEos = false;
+            boolean encoderEos = false;
+            long totalSamplesOut = 0L;
+            int dstSampleRate = srcSampleRate;
+            int dstChannels = Math.min(2, Math.max(1, srcChannels));
+            int[] adtsParams = new int[]{getAdtsSampleRateIndex(dstSampleRate), dstChannels};
+            int downsampleStep = 1;
+            byte[] headerBuf = new byte[7];
+            byte[] frameScratch = new byte[4096];
+            long firstFrameLoggedAt = 0L;
+
+            while (!encoderEos && System.currentTimeMillis() - t0 < 60_000L) {
+                boolean progressed = false;
+
+                // 1. 非阻塞批量喂入解码器
+                while (!extractorEosSent) {
+                    int inIdx = decoder.dequeueInputBuffer(0);
+                    if (inIdx < 0) break;
+                    progressed = true;
+                    ByteBuffer inBuf = decoder.getInputBuffer(inIdx);
+                    if (inBuf == null) {
+                        decoder.queueInputBuffer(inIdx, 0, 0, 0, 0);
+                        continue;
+                    }
+                    inBuf.clear();
+                    int read = extractorExhausted ? -1 : opened.extractor.readSampleData(inBuf, 0);
+                    if (read < 0) {
+                        decoder.queueInputBuffer(inIdx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                        extractorEosSent = true;
+                    } else {
+                        long pts = opened.extractor.getSampleTime();
+                        decoder.queueInputBuffer(inIdx, 0, read, Math.max(0, pts), 0);
+                        if (!opened.extractor.advance()) {
+                            extractorExhausted = true;
+                        }
+                    }
+                }
+
+                // 2. 非阻塞批量排空解码器输出并喂给 AAC 编码器
+                while (!decoderEos) {
+                    int outIdx = decoder.dequeueOutputBuffer(decInfo, 0);
+                    if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                        break;
+                    }
+                    progressed = true;
+                    if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        MediaFormat df = decoder.getOutputFormat();
+                        if (df.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                            srcSampleRate = df.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                        }
+                        if (df.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                            srcChannels = df.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                                && df.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                            srcPcmEncoding = df.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                        }
+                    } else if (outIdx >= 0) {
+                        if (encoder == null) {
+                            MediaFormat df = decoder.getOutputFormat();
+                            if (df.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                                srcSampleRate = df.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+                            }
+                            if (df.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                                srcChannels = df.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                                    && df.containsKey(MediaFormat.KEY_PCM_ENCODING)) {
+                                srcPcmEncoding = df.getInteger(MediaFormat.KEY_PCM_ENCODING);
+                            }
+                            downsampleStep = srcSampleRate > 48000
+                                    ? (int) Math.ceil(srcSampleRate / 48000.0)
+                                    : 1;
+                            dstSampleRate = Math.max(8000, srcSampleRate / downsampleStep);
+                            dstChannels = Math.min(2, Math.max(1, srcChannels));
+                            adtsParams[0] = getAdtsSampleRateIndex(dstSampleRate);
+                            adtsParams[1] = dstChannels;
+
+                            MediaFormat encFmt = MediaFormat.createAudioFormat(
+                                    MediaFormat.MIMETYPE_AUDIO_AAC, dstSampleRate, dstChannels);
+                            encFmt.setInteger(MediaFormat.KEY_BIT_RATE, 256_000);
+                            encFmt.setInteger(MediaFormat.KEY_AAC_PROFILE,
+                                    MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+                            encFmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 256 * 1024);
+
+                            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC);
+                            encoder.configure(encFmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
+                            encoder.start();
+                        }
+
+                        ByteBuffer decBuf = decoder.getOutputBuffer(outIdx);
+                        if (decBuf != null && decInfo.size > 0
+                                && (decInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                            decBuf.position(decInfo.offset);
+                            decBuf.limit(decInfo.offset + decInfo.size);
+                            byte[] pcm16 = convertToPcm16(decBuf, decInfo.size, srcChannels, dstChannels,
+                                    srcPcmEncoding, downsampleStep);
+                            int offset = 0;
+                            while (offset < pcm16.length) {
+                                int encInIdx = encoder.dequeueInputBuffer(0);
+                                if (encInIdx >= 0) {
+                                    ByteBuffer encInBuf = encoder.getInputBuffer(encInIdx);
+                                    if (encInBuf != null) {
+                                        encInBuf.clear();
+                                        int frameBytes = dstChannels * 2;
+                                        int chunk = Math.min(encInBuf.remaining(), pcm16.length - offset);
+                                        if (chunk >= frameBytes) {
+                                            chunk -= chunk % frameBytes;
+                                        }
+                                        if (chunk <= 0) {
+                                            encoder.queueInputBuffer(encInIdx, 0, 0, 0, 0);
+                                            break;
+                                        }
+                                        encInBuf.put(pcm16, offset, chunk);
+                                        long ptsUs = (totalSamplesOut * 1_000_000L) / dstSampleRate;
+                                        encoder.queueInputBuffer(encInIdx, 0, chunk, ptsUs, 0);
+                                        offset += chunk;
+                                        totalSamplesOut += chunk / frameBytes;
+                                    }
+                                } else {
+                                    int[] drainRes = drainAacEncoderToAdts(
+                                            encoder, adtsOut, encInfo, target,
+                                            adtsParams, writtenBytes, headerBuf, frameScratch);
+                                    if (drainRes[0] != 0) encoderEos = true;
+                                    if (drainRes[1] != 0) {
+                                        if (firstFrameLoggedAt == 0L && writtenBytes[0] > 0) {
+                                            firstFrameLoggedAt = System.currentTimeMillis() - t0;
+                                        }
+                                    } else {
+                                        try { Thread.sleep(1); } catch (InterruptedException ignored) {}
+                                    }
+                                }
+                            }
+                        }
+
+                        boolean isEos = (decInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                        decoder.releaseOutputBuffer(outIdx, false);
+                        if (isEos) {
+                            decoderEos = true;
+                            if (encoder == null) {
+                                encoderEos = true;
+                            } else {
+                                boolean eosQueued = false;
+                                while (!eosQueued && !encoderEos) {
+                                    int encInIdx = encoder.dequeueInputBuffer(5_000);
+                                    if (encInIdx >= 0) {
+                                        long ptsUs = (totalSamplesOut * 1_000_000L) / Math.max(1, dstSampleRate);
+                                        encoder.queueInputBuffer(encInIdx, 0, 0, ptsUs,
+                                                MediaCodec.BUFFER_FLAG_END_OF_STREAM);
+                                        eosQueued = true;
+                                    } else {
+                                        int[] drainRes = drainAacEncoderToAdts(
+                                                encoder, adtsOut, encInfo, target,
+                                                adtsParams, writtenBytes, headerBuf, frameScratch);
+                                        if (drainRes[0] != 0) encoderEos = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. 持续抽取编码器输出并即时刷新给正在等待的 HTTP 响应流
+                if (encoder != null && !encoderEos) {
+                    int[] drainRes = drainAacEncoderToAdts(
+                            encoder, adtsOut, encInfo, target,
+                            adtsParams, writtenBytes, headerBuf, frameScratch);
+                    if (drainRes[0] != 0) encoderEos = true;
+                    if (drainRes[1] != 0) {
+                        progressed = true;
+                        if (firstFrameLoggedAt == 0L && writtenBytes[0] > 0) {
+                            firstFrameLoggedAt = System.currentTimeMillis() - t0;
+                        }
+                    }
+                }
+
+                if (!progressed && !encoderEos) {
+                    try { Thread.sleep(1); } catch (InterruptedException ignored) {}
+                }
+            }
+
+            adtsOut.flush();
+            adtsOut.close();
+            adtsOut = null;
+
+            if (writtenBytes[0] <= 0 || !aacOut.exists() || aacOut.length() == 0) {
+                Log.w(TAG, "FLAC streaming transcode produced empty output");
+                return;
+            }
+
+            completed = true;
+            if (target.startRatio <= 0.005 || target.startTimeMs > 0) {
+                transcodedFlacCache.put(buildFlacCacheKey(target), aacOut);
+            }
+            Log.i(TAG, "FLAC stream transcode done: " + srcSampleRate + "Hz/" + srcChannels + "ch -> "
+                    + dstSampleRate + "Hz/" + dstChannels + "ch adts len=" + aacOut.length()
+                    + " firstFrameMs=" + firstFrameLoggedAt
+                    + " totalMs=" + (System.currentTimeMillis() - t0));
+        } catch (Exception e) {
+            Log.e(TAG, "FLAC stream transcode failed", e);
+        } finally {
+            try { if (adtsOut != null) adtsOut.close(); } catch (Exception ignored) {}
+            try { if (decoder != null) { decoder.stop(); decoder.release(); } } catch (Exception ignored) {}
+            try { if (encoder != null) { encoder.stop(); encoder.release(); } } catch (Exception ignored) {}
+            if (opened != null) {
+                try { opened.extractor.release(); } catch (Exception ignored) {}
+                if (opened.tempSource != null && opened.tempSource.exists()) opened.tempSource.delete();
+            }
+            synchronized (target.streamLock) {
+                if (completed) {
+                    target.streamReadyBytes = aacOut.length();
+                    target.streamFinished = true;
+                } else {
+                    target.streamFailed = true;
+                    if (aacOut != null && aacOut.exists() && writtenBytes[0] == 0) {
+                        //noinspection ResultOfMethodCallIgnored
+                        aacOut.delete();
+                    }
+                }
+                target.processing = false;
+                target.streamLock.notifyAll();
+            }
+        }
+    }
+
+    private Response serveFlacTranscodedStream(StreamTarget target, IHTTPSession session) throws IOException {
+        ensureFlacStreamStarted(target);
+
+        long requestedStart = parseRangeStart(session.getHeaders().get("range"));
+        long minWaitBytes = requestedStart > 0 ? requestedStart + 1 : 2048L;
+        long deadline = System.currentTimeMillis() + 8_000L;
+        synchronized (target.streamLock) {
+            while (!target.streamFinished && !target.streamFailed
+                    && target.streamReadyBytes < minWaitBytes
+                    && System.currentTimeMillis() < deadline) {
+                try {
+                    target.streamLock.wait(100);
+                } catch (InterruptedException ignored) {
+                    break;
+                }
+            }
+        }
+
+        File file = target.streamFile;
+        if (file == null || (target.streamFailed && target.streamReadyBytes == 0)) {
+            return null;
+        }
+        if (target.streamFinished && file.exists() && file.length() > 0) {
+            Log.i(TAG, "Serve cached/finished flac->aac: len=" + file.length()
+                    + " startMs=" + target.startTimeMs);
+            return serveFileRange(file, "audio/aac", session);
+        }
+        if (Method.HEAD.equals(session.getMethod())) {
+            Response head = newFixedLengthResponse(Response.Status.OK, "audio/aac", "");
+            head.addHeader("Accept-Ranges", "none");
+            return head;
+        }
+        long startOffset = Math.max(0L, requestedStart);
+        if (startOffset > 0 && target.streamFinished && startOffset >= target.streamReadyBytes) {
+            Response err = newFixedLengthResponse(Response.Status.RANGE_NOT_SATISFIABLE, "text/plain", "");
+            err.addHeader("Content-Range", "bytes */" + target.streamReadyBytes);
+            return err;
+        }
+        Log.i(TAG, "Serve live streaming flac->aac: readyBytes=" + target.streamReadyBytes
+                + " startOffset=" + startOffset + " startMs=" + target.startTimeMs);
+        Response resp = newChunkedResponse(
+                Response.Status.OK,
+                "audio/aac",
+                new GrowingFileInputStream(target, file, startOffset)
+        );
+        resp.addHeader("Accept-Ranges", "none");
+        return resp;
+    }
+
+    private static long parseRangeStart(String rangeHeader) {
+        if (rangeHeader == null || !rangeHeader.startsWith("bytes=")) {
+            return 0L;
+        }
+        String spec = rangeHeader.substring("bytes=".length()).trim();
+        int dash = spec.indexOf('-');
+        if (dash <= 0) {
+            return 0L;
+        }
+        try {
+            return Math.max(0L, Long.parseLong(spec.substring(0, dash).trim()));
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
+    private static int getAdtsSampleRateIndex(int sampleRate) {
+        int[] rates = {
+                96000, 88200, 64000, 48000, 44100, 32000,
+                24000, 22050, 16000, 12000, 11025, 8000, 7350
+        };
+        for (int i = 0; i < rates.length; i++) {
+            if (rates[i] == sampleRate) return i;
+        }
+        return 4;
+    }
+
+    private static void writeAdtsHeader(byte[] header, int packetLen, int sampleRateIdx, int channels) {
+        int profile = 2; // AAC-LC
+        int chanCfg = Math.min(7, Math.max(1, channels));
+        header[0] = (byte) 0xFF;
+        header[1] = (byte) 0xF1; // MPEG-4 ADTS, no CRC
+        header[2] = (byte) (((profile - 1) << 6) | (sampleRateIdx << 2) | (chanCfg >> 2));
+        header[3] = (byte) (((chanCfg & 3) << 6) | (packetLen >> 11));
+        header[4] = (byte) ((packetLen & 0x7FF) >> 3);
+        header[5] = (byte) (((packetLen & 7) << 5) | 0x1F);
+        header[6] = (byte) 0xFC;
+    }
+
+    private static int[] drainAacEncoderToAdts(
+            MediaCodec encoder,
+            OutputStream adtsOut,
+            MediaCodec.BufferInfo encInfo,
+            StreamTarget target,
+            int[] adtsParams,
+            long[] writtenBytes,
+            byte[] headerBuf,
+            byte[] frameScratch
+    ) throws IOException {
+        boolean eos = false;
+        boolean drained = false;
+        while (true) {
+            int outIdx = encoder.dequeueOutputBuffer(encInfo, 0);
+            if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                break;
+            } else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                drained = true;
+                MediaFormat of = encoder.getOutputFormat();
+                if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                    adtsParams[0] = getAdtsSampleRateIndex(of.getInteger(MediaFormat.KEY_SAMPLE_RATE));
+                }
+                if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) {
+                    adtsParams[1] = Math.min(7, Math.max(1, of.getInteger(MediaFormat.KEY_CHANNEL_COUNT)));
+                }
+            } else if (outIdx >= 0) {
+                drained = true;
+                ByteBuffer encBuf = encoder.getOutputBuffer(outIdx);
+                if (encBuf != null
+                        && encInfo.size > 0
+                        && (encInfo.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                    int size = encInfo.size;
+                    byte[] payload = size <= frameScratch.length ? frameScratch : new byte[size];
+                    encBuf.position(encInfo.offset);
+                    encBuf.get(payload, 0, size);
+                    writeAdtsHeader(headerBuf, 7 + size, adtsParams[0], adtsParams[1]);
+                    adtsOut.write(headerBuf, 0, 7);
+                    adtsOut.write(payload, 0, size);
+                    writtenBytes[0] += 7L + size;
+                }
+                boolean isEos = (encInfo.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                encoder.releaseOutputBuffer(outIdx, false);
+                if (isEos) {
+                    eos = true;
+                    break;
+                }
+            }
+        }
+        if (drained || eos) {
+            adtsOut.flush();
+            synchronized (target.streamLock) {
+                target.streamReadyBytes = writtenBytes[0];
+                target.streamLock.notifyAll();
+            }
+        }
+        return new int[]{eos ? 1 : 0, drained ? 1 : 0};
+    }
+
+    /**
+     * 跟随正在写入中的转码文件流式读取：有已刷盘字节就立刻返回，
+     * 追上写指针时短等生产者唤醒，直到转码完成返回 EOF。
+     */
+    private static final class GrowingFileInputStream extends InputStream {
+        private final StreamTarget target;
+        private final RandomAccessFile raf;
+        private long pos;
+
+        GrowingFileInputStream(StreamTarget target, File file, long startOffset) throws IOException {
+            this.target = target;
+            this.raf = new RandomAccessFile(file, "r");
+            this.pos = Math.max(0L, startOffset);
+            if (this.pos > 0) {
+                this.raf.seek(this.pos);
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            byte[] one = new byte[1];
+            int n = read(one, 0, 1);
+            return n == -1 ? -1 : (one[0] & 0xFF);
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            if (len <= 0) return 0;
+            long waitDeadline = System.currentTimeMillis() + 15_000L;
+            while (true) {
+                long available = target.streamReadyBytes - pos;
+                if (available > 0) {
+                    int toRead = (int) Math.min(len, Math.min(available, 32 * 1024));
+                    int n = raf.read(b, off, toRead);
+                    if (n > 0) {
+                        pos += n;
+                        return n;
+                    }
+                }
+                if (target.streamFinished || target.streamFailed) {
+                    if (pos < target.streamReadyBytes) {
+                        continue;
+                    }
+                    return -1;
+                }
+                if (System.currentTimeMillis() >= waitDeadline) {
+                    return -1;
+                }
+                synchronized (target.streamLock) {
+                    if (target.streamReadyBytes <= pos && !target.streamFinished && !target.streamFailed) {
+                        try {
+                            target.streamLock.wait(200);
+                        } catch (InterruptedException ignored) {
+                            return -1;
+                        }
+                    }
+                }
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            raf.close();
+        }
+    }
+
+    private static byte[] convertToPcm16(
+            ByteBuffer src,
+            int byteSize,
+            int srcChannels,
+            int dstChannels,
+            int pcmEncoding,
+            int downsampleStep
+    ) {
+        if (pcmEncoding == AudioFormat.ENCODING_PCM_16BIT
+                && srcChannels == dstChannels
+                && downsampleStep <= 1) {
+            byte[] direct = new byte[byteSize];
+            src.get(direct);
+            return direct;
+        }
+        int bytesPerSample;
+        if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT || pcmEncoding == AudioFormat.ENCODING_PCM_32BIT) {
+            bytesPerSample = 4;
+        } else if (pcmEncoding == AudioFormat.ENCODING_PCM_8BIT) {
+            bytesPerSample = 1;
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && pcmEncoding == AudioFormat.ENCODING_PCM_24BIT_PACKED) {
+            bytesPerSample = 3;
+        } else {
+            bytesPerSample = 2;
+        }
+        int srcFrameBytes = Math.max(1, srcChannels * bytesPerSample);
+        int totalFrames = byteSize / srcFrameBytes;
+        int step = Math.max(1, downsampleStep);
+        int outFrames = (totalFrames + step - 1) / step;
+        byte[] out = new byte[outFrames * dstChannels * 2];
+        ByteBuffer leSrc = src.slice().order(ByteOrder.LITTLE_ENDIAN);
+        int outPos = 0;
+
+        for (int f = 0; f < totalFrames; f += step) {
+            int frameBase = f * srcFrameBytes;
+            for (int ch = 0; ch < dstChannels; ch++) {
+                int sampleOffset = frameBase + Math.min(ch, srcChannels - 1) * bytesPerSample;
+                short s16;
+                if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
+                    float v = leSrc.getFloat(sampleOffset);
+                    int scaled = Math.round(Math.max(-1.0f, Math.min(1.0f, v)) * 32767.0f);
+                    s16 = (short) Math.max(-32768, Math.min(32767, scaled));
+                } else if (pcmEncoding == AudioFormat.ENCODING_PCM_32BIT) {
+                    s16 = (short) (leSrc.getInt(sampleOffset) >> 16);
+                } else if (bytesPerSample == 3) {
+                    int b0 = leSrc.get(sampleOffset) & 0xFF;
+                    int b1 = leSrc.get(sampleOffset + 1) & 0xFF;
+                    int b2 = leSrc.get(sampleOffset + 2);
+                    int v24 = (b2 << 16) | (b1 << 8) | b0;
+                    s16 = (short) (v24 >> 8);
+                } else if (pcmEncoding == AudioFormat.ENCODING_PCM_8BIT) {
+                    int u8 = leSrc.get(sampleOffset) & 0xFF;
+                    s16 = (short) ((u8 - 128) << 8);
+                } else {
+                    s16 = leSrc.getShort(sampleOffset);
+                }
+                out[outPos++] = (byte) (s16 & 0xFF);
+                out[outPos++] = (byte) ((s16 >>> 8) & 0xFF);
+            }
+        }
+        return outPos == out.length ? out : Arrays.copyOf(out, outPos);
     }
 
     private File remuxDir() {
@@ -1063,6 +1815,14 @@ public class CastProxyServer extends NanoHTTPD {
         writeU32(b, off + 4, v & 0xFFFFFFFFL);
     }
 
+    public static String guessExtension(String url, String mimeType, boolean transcodeFlac) {
+        String ext = guessExtension(url, mimeType);
+        if (transcodeFlac && ".flac".equals(ext)) {
+            return ".aac";
+        }
+        return ext;
+    }
+
     public static String guessExtension(String url, String mimeType) {
         String lowerMime = mimeType != null ? mimeType.toLowerCase() : "";
         if (lowerMime.contains("flac")) return ".flac";
@@ -1127,10 +1887,78 @@ public class CastProxyServer extends NanoHTTPD {
         }
     }
 
+    private static boolean isExcludedInterfaceName(String lowerName) {
+        return lowerName.startsWith("tun")
+                || lowerName.startsWith("tap")
+                || lowerName.startsWith("ppp")
+                || lowerName.startsWith("wg")
+                || lowerName.startsWith("utun")
+                || lowerName.startsWith("ipsec")
+                || lowerName.startsWith("rmnet")
+                || lowerName.startsWith("ccmni")
+                || lowerName.startsWith("p2p")
+                || lowerName.startsWith("dummy")
+                || lowerName.startsWith("v4-");
+    }
+
+    private static boolean isVpnInterfaceName(String lowerName) {
+        return lowerName.startsWith("tun")
+                || lowerName.startsWith("tap")
+                || lowerName.startsWith("ppp")
+                || lowerName.startsWith("wg")
+                || lowerName.startsWith("utun");
+    }
+
     /**
-     * 获取手机当前局域网 IPv4 地址（优先 Wi-Fi 接口 wlan*）
+     * 检测手机当前是否开启了 VPN 代理网络
+     */
+    public static boolean isVpnActive(Context context) {
+        if (context != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                ConnectivityManager cm = (ConnectivityManager) context.getApplicationContext()
+                        .getSystemService(Context.CONNECTIVITY_SERVICE);
+                if (cm != null) {
+                    Network active = cm.getActiveNetwork();
+                    if (active != null) {
+                        NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+                        if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                            return true;
+                        }
+                    }
+                    Network[] all = cm.getAllNetworks();
+                    if (all != null) {
+                        for (Network net : all) {
+                            if (net == null) continue;
+                            NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface iface = interfaces.nextElement();
+                if (!iface.isUp() || iface.isLoopback()) continue;
+                String name = iface.getName().toLowerCase();
+                if (isVpnInterfaceName(name)) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    /**
+     * 获取手机当前局域网 IPv4 地址（优先 Wi-Fi 接口 wlan*，排除 VPN/蜂窝虚拟接口）
      */
     public static String getLanIpAddress() {
+        String wiredIp = null;
         String fallbackIp = null;
         try {
             Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
@@ -1138,7 +1966,9 @@ public class CastProxyServer extends NanoHTTPD {
                 NetworkInterface iface = interfaces.nextElement();
                 if (!iface.isUp() || iface.isLoopback() || iface.isVirtual()) continue;
                 String name = iface.getName().toLowerCase();
+                if (isExcludedInterfaceName(name)) continue;
                 boolean isWifi = name.startsWith("wlan");
+                boolean isWired = name.startsWith("eth") || name.startsWith("en");
 
                 Enumeration<InetAddress> addrs = iface.getInetAddresses();
                 while (addrs.hasMoreElements()) {
@@ -1149,13 +1979,15 @@ public class CastProxyServer extends NanoHTTPD {
                     if (isWifi) {
                         return ip;
                     }
-                    if (fallbackIp == null && addr.isSiteLocalAddress()) {
+                    if (wiredIp == null && isWired && addr.isSiteLocalAddress()) {
+                        wiredIp = ip;
+                    } else if (fallbackIp == null && addr.isSiteLocalAddress()) {
                         fallbackIp = ip;
                     }
                 }
             }
         } catch (Exception ignored) {
         }
-        return fallbackIp;
+        return wiredIp != null ? wiredIp : fallbackIp;
     }
 }

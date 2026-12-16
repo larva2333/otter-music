@@ -131,4 +131,29 @@ describe("Drawer", () => {
       document.removeEventListener("touchstart", docTouchStart);
     }
   });
+
+  it("打开态下组件直接卸载时也立即清除 body 上的 pointer-events 拦截", async () => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(
+        <Drawer open onOpenChange={vi.fn()}>
+          <DrawerContent>
+            <DrawerTitle>菜单</DrawerTitle>
+          </DrawerContent>
+        </Drawer>
+      );
+    });
+
+    document.body.style.pointerEvents = "none";
+
+    await act(async () => {
+      root!.unmount();
+      root = undefined;
+    });
+
+    expect(document.body.style.pointerEvents).not.toBe("none");
+  });
 });

@@ -742,7 +742,14 @@ export function MusicSearchView({
             scrollContainerRef={resultsScrollRef}
             onPlay={(track) => onPlay(track, searchResults, "search")}
             onOpenArtist={(id) => navigate(`/netease-artist/${id}`)}
-            onOpenAlbum={(id) => navigate(`/netease-album/${id}`)}
+            onOpenAlbum={(id, fallback) =>
+              navigate(
+                `/netease-album/${id}`,
+                fallback?.name
+                  ? { state: { albumFallback: fallback } }
+                  : undefined
+              )
+            }
             onOpenPlaylist={(id) => navigate(`/netease-playlist/${id}`)}
             currentTrackId={currentTrackId}
             isPlaying={isPlaying}

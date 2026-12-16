@@ -141,6 +141,61 @@ function bufferFrom(
 
 /* ---------------- 原生 HTTP ---------------- */
 
+const DEFAULT_CONNECT_TIMEOUT_MS = 4000;
+const DEFAULT_READ_TIMEOUT_MS = 8000;
+const MAX_CONNECT_TIMEOUT_MS = 5000;
+const MAX_READ_TIMEOUT_MS = 12000;
+/** 建连明确超时或域名不可达后的冷却期（2 分钟内直接快败，让脚本秒切备用线路） */
+const DEAD_HOST_COOLDOWN_MS = 2 * 60 * 1000;
+const CONNECT_ERROR_RE =
+  /failed to connect|SocketTimeoutException|ConnectException|UnknownHostException|ENOTFOUND|ECONNREFUSED|timed? ?out/i;
+
+const deadHostUntil = new Map<string, number>();
+
+export function clearLxDeadHostCache() {
+  deadHostUntil.clear();
+}
+
+function getHostname(url: string): string | null {
+  try {
+    return new URL(url).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
+function isHostInCooldown(host: string | null): boolean {
+  if (!host) return false;
+  const until = deadHostUntil.get(host);
+  if (!until) return false;
+  if (Date.now() < until) return true;
+  deadHostUntil.delete(host);
+  return false;
+}
+
+function markDeadHostOnConnectError(host: string | null, err: unknown) {
+  if (!host) return;
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  if (CONNECT_ERROR_RE.test(msg)) {
+    deadHostUntil.set(host, Date.now() + DEAD_HOST_COOLDOWN_MS);
+  }
+}
+
+function resolveRequestTimeouts(options: Record<string, unknown>) {
+  const custom =
+    typeof options.timeout === "number" && options.timeout > 0
+      ? options.timeout
+      : null;
+  return {
+    connectTimeout: custom
+      ? Math.min(Math.max(Math.round(custom), 1000), MAX_CONNECT_TIMEOUT_MS)
+      : DEFAULT_CONNECT_TIMEOUT_MS,
+    readTimeout: custom
+      ? Math.min(Math.max(Math.round(custom), 1000), MAX_READ_TIMEOUT_MS)
+      : DEFAULT_READ_TIMEOUT_MS,
+  };
+}
+
 interface LxResponse {
   body: unknown;
   status: number;
@@ -158,9 +213,15 @@ async function lxFetch(
   url: string,
   options: Record<string, unknown> = {}
 ): Promise<LxResponse> {
+  const host = getHostname(url);
+  if (isHostInCooldown(host)) {
+    throw new Error(`Host ${host} is in cooldown after connection failure`);
+  }
+
   const method = ((options.method as string) || "GET").toUpperCase();
   const headers = (options.headers as Record<string, string>) || {};
   const body = options.body as string | undefined;
+  const { connectTimeout, readTimeout } = resolveRequestTimeouts(options);
 
   const parse = (data: unknown) => {
     if (typeof data !== "string") return data;
@@ -173,34 +234,50 @@ async function lxFetch(
 
   if (IS_NATIVE) {
     const { CapacitorHttp } = await import("@capacitor/core");
-    const res = await CapacitorHttp.request({
-      url,
-      method,
-      headers,
-      data: body,
-      connectTimeout: 15000,
-      readTimeout: 15000,
-      responseType: "text",
-    });
-    return {
-      body: parse(res.data),
-      status: res.status,
-      // 脚本普遍按洛雪协议读 resp.statusCode（不是 status），缺这个字段
-      // 会让它们把每个 200 响应都当成失败，直接抛「接口状态 undefined」
-      statusCode: res.status,
-      headers: res.headers as Record<string, string>,
-    };
+    try {
+      const res = await CapacitorHttp.request({
+        url,
+        method,
+        headers,
+        data: body,
+        connectTimeout,
+        readTimeout,
+        responseType: "text",
+      });
+      if (host) deadHostUntil.delete(host);
+      return {
+        body: parse(res.data),
+        status: res.status,
+        // 脚本普遍按洛雪协议读 resp.statusCode（不是 status），缺这个字段
+        // 会让它们把每个 200 响应都当成失败，直接抛「接口状态 undefined」
+        statusCode: res.status,
+        headers: res.headers as Record<string, string>,
+      };
+    } catch (err) {
+      markDeadHostOnConnectError(host, err);
+      throw err;
+    }
   }
 
   const target = import.meta.env.PROD ? getProxyUrl(url) : url;
-  const res = await fetchWithTimeout(target, { method, headers, body }, 15000);
-  const text = await res.text();
-  return {
-    body: parse(text),
-    status: res.status,
-    statusCode: res.status,
-    statusMessage: res.statusText,
-  };
+  try {
+    const res = await fetchWithTimeout(
+      target,
+      { method, headers, body },
+      readTimeout
+    );
+    if (host) deadHostUntil.delete(host);
+    const text = await res.text();
+    return {
+      body: parse(text),
+      status: res.status,
+      statusCode: res.status,
+      statusMessage: res.statusText,
+    };
+  } catch (err) {
+    markDeadHostOnConnectError(host, err);
+    throw err;
+  }
 }
 
 /* ---------------- 运行时 ---------------- */

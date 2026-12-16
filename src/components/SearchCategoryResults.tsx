@@ -34,7 +34,10 @@ interface SearchCategoryResultsProps {
   scrollContainerRef: RefObject<HTMLDivElement | null>;
   onPlay: (track: MusicTrack) => void;
   onOpenArtist: (id: string) => void;
-  onOpenAlbum: (id: string) => void;
+  onOpenAlbum: (
+    id: string,
+    fallback?: { name: string; artist?: string }
+  ) => void;
   onOpenPlaylist: (id: string) => void;
   currentTrackId?: string;
   isPlaying?: boolean;
@@ -381,7 +384,10 @@ function CategoryPanel({
   hasMore?: boolean;
   onLoadMore?: () => void;
   onOpenArtist: (id: string) => void;
-  onOpenAlbum: (id: string) => void;
+  onOpenAlbum: (
+    id: string,
+    fallback?: { name: string; artist?: string }
+  ) => void;
   onOpenPlaylist: (id: string) => void;
 }) {
   const columnLabel =
@@ -404,7 +410,11 @@ function CategoryPanel({
             subtitle: item.artistName,
             coverUrl: item.coverUrl,
             verified: false,
-            onClick: () => onOpenAlbum(item.id),
+            onClick: () =>
+              onOpenAlbum(item.id, {
+                name: item.name,
+                artist: item.artistName || undefined,
+              }),
           }))
         : categories.playlists.map((item) => ({
             id: item.id,

@@ -3,6 +3,7 @@ import { getProxyUrl, isProxyUrl } from "@/lib/api";
 import { useMusicStore } from "@/store/music-store";
 import { useXiaoAiStore } from "@/store/xiaoai-store";
 import { isXiaoAiSupported } from "@/plugins/xiaoai";
+import { isFlacUnsupportedHardware } from "@/lib/xiaoai/mina-client";
 import { probeStreamUrl } from "@/lib/xiaoai/stream-probe";
 import { useSourceQualityStore } from "@/store/source-quality-store";
 import { useDownloadStore } from "@/store/download-store";
@@ -186,7 +187,31 @@ export function useAudioTrackLoader(
     const { id: trackId, source, url_id: urlId } = currentTrack;
     const getState = useMusicStore.getState;
     const requestId = ++requestIdRef.current;
+    const parsedQuality = parseInt(quality, 10);
+    const xiaoaiSnapshot = useXiaoAiStore.getState();
+    const castDeviceSnapshot =
+      xiaoaiSnapshot.castEnabled && xiaoaiSnapshot.selectedDeviceId
+        ? xiaoaiSnapshot.devices.find(
+            (d) => d.deviceID === xiaoaiSnapshot.selectedDeviceId
+          )
+        : undefined;
+    const clampQualityForCast =
+      IS_NATIVE &&
+      xiaoaiSnapshot.castEnabled &&
+      Boolean(xiaoaiSnapshot.selectedDeviceId) &&
+      source !== "local" &&
+      parsedQuality > 320 &&
+      isFlacUnsupportedHardware(
+        castDeviceSnapshot?.hardware,
+        xiaoaiSnapshot.selectedDeviceId
+          ? xiaoaiSnapshot.compatibilityMap[xiaoaiSnapshot.selectedDeviceId]
+          : undefined
+      );
+    const effectiveQuality = clampQualityForCast ? 320 : parsedQuality;
     const trackKey = buildUrlCacheKey(source, trackId, urlId, quality);
+    const effectiveTrackKey = clampQualityForCast
+      ? buildUrlCacheKey(source, trackId, urlId, String(effectiveQuality))
+      : trackKey;
     // 投放切回本机：直接用投放时已解析好的直链接管，免去重新取链等待
     const localTakeoverUrl = getState().localResumeUrl;
     const localTakeoverAutoplay = getState().localResumeAutoplay;
@@ -361,11 +386,11 @@ export function useAudioTrackLoader(
 
         // 播放错误恢复时强制绕过 URL 缓存重新请求，
         // 否则会命中缓存里的过期签名直链，导致恢复后二次失败
-        const result = await resolveTrackUrl(
-          currentTrack,
-          parseInt(quality, 10),
-          { forceRefresh: isRecovery }
-        );
+        // 投放到不支持 FLAC 的小爱音箱（如 L05C）时直接按 320kbps MP3 取链，
+        // 避免先拿无损 FLAC 再在推流前二次降级拖慢起播
+        const result = await resolveTrackUrl(currentTrack, effectiveQuality, {
+          forceRefresh: isRecovery,
+        });
         // 记录本次是否是洛雪给的直链：它已经失败过一次的话，
         // 再让脚本取一遍只会多等 7 秒拿到同样不可播的链接
         fromLxRef.current = !!result.fromLx;
@@ -473,6 +498,9 @@ export function useAudioTrackLoader(
         // 会使本请求失效，但失效缓存仍需删除，避免恢复/重试再次命中死链）
         useOfflineStore.getState().removeRecord(trackId);
         useUrlCacheStore.getState().delete(trackKey);
+        if (effectiveTrackKey !== trackKey) {
+          useUrlCacheStore.getState().delete(effectiveTrackKey);
+        }
 
         if (requestId !== requestIdRef.current) return;
 

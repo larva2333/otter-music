@@ -122,7 +122,11 @@ async function fillMissingNeteasePrivilege(
 export async function resolveTrackUrl(
   track: MusicTrack,
   quality: number,
-  options?: { forceRefresh?: boolean; allowVipPreview?: boolean }
+  options?: {
+    forceRefresh?: boolean;
+    allowVipPreview?: boolean;
+    skipDownload?: boolean;
+  }
 ): Promise<{
   url: string;
   dlKey?: string;
@@ -154,7 +158,11 @@ export async function resolveTrackUrl(
 async function resolveTrackUrlInner(
   track: MusicTrack,
   quality: number,
-  options?: { forceRefresh?: boolean; allowVipPreview?: boolean }
+  options?: {
+    forceRefresh?: boolean;
+    allowVipPreview?: boolean;
+    skipDownload?: boolean;
+  }
 ): Promise<{
   url: string;
   dlKey?: string;
@@ -181,8 +189,8 @@ async function resolveTrackUrlInner(
   const { id: trackId, source, url_id: urlId } = workingTrack;
   const trackKey = buildUrlCacheKey(source, trackId, urlId, String(quality));
 
-  // Native 本地下载资源
-  if (IS_NATIVE && source !== "local") {
+  // Native 本地下载资源（投放 FLAC 降级切在线 MP3 时可显式跳过，避免再次命中已下载的无损 FLAC）
+  if (IS_NATIVE && source !== "local" && !options?.skipDownload) {
     const dlKey = buildDownloadKey(source, trackId);
     const uri = useDownloadStore.getState().getUri(dlKey);
     if (uri)

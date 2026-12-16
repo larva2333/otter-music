@@ -369,7 +369,7 @@ export function MusicCommentsDrawer({
 
   return (
     <>
-      <Drawer open={open} onOpenChange={onOpenChange}>
+      <Drawer open={open} onOpenChange={onOpenChange} repositionInputs={false}>
         <DrawerContent className="h-[85vh] flex flex-col p-0 gap-0 rounded-t-3xl border-none bg-background/95 backdrop-blur-xl outline-none">
           <DrawerHeader className="px-6 py-5 pb-2 border-none text-left">
             <div className="flex items-baseline gap-2 min-w-0">

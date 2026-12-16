@@ -244,11 +244,27 @@ export function useMediaSessionIntegration(
   // 无需高频过桥，timeupdate 节流到 1 秒即可；seek/换曲立即刷新。
   useEffect(() => {
     if (castEnabled) {
+      let sentZeroForTrack: string | null = null;
       const syncCastPosition = () => {
         const ms = useMusicStore.getState();
         const duration =
           Number.isFinite(ms.duration) && ms.duration > 0 ? ms.duration : 0;
-        if (duration <= 0) return;
+        const trackKey = currentTrack?.id ?? "__none__";
+        if (duration <= 0) {
+          if (sentZeroForTrack === trackKey) return;
+          sentZeroForTrack = trackKey;
+          try {
+            void MediaSession.setPositionState({
+              duration: 0,
+              position: 0,
+              playbackRate: 0,
+            });
+          } catch (e) {
+            logger.error("MediaSession", "MediaSession position error:", e);
+          }
+          return;
+        }
+        sentZeroForTrack = null;
         const position = Math.max(
           0,
           Math.min(ms.currentAudioTime || 0, duration)
@@ -264,9 +280,19 @@ export function useMediaSessionIntegration(
         }
       };
 
+      const onVisibilityChange = () => {
+        if (document.visibilityState === "visible") {
+          syncCastPosition();
+        }
+      };
+
       syncCastPosition();
       const timer = window.setInterval(syncCastPosition, 1000);
-      return () => window.clearInterval(timer);
+      document.addEventListener("visibilitychange", onVisibilityChange);
+      return () => {
+        window.clearInterval(timer);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      };
     }
 
     const audio = audioRef.current;

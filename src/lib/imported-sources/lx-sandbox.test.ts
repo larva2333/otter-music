@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { strToU8, zlibSync } from "fflate";
 import {
+  clearLxDeadHostCache,
   getLxRuntime,
   lxSearch,
   lxGetUrl,
@@ -162,5 +163,72 @@ describe("lx-sandbox", () => {
 
   it("明文脚本原样返回", () => {
     expect(decodeLxScript(SAMPLE_SCRIPT)).toBe(SAMPLE_SCRIPT);
+  });
+});
+
+describe("lx-sandbox dead host cooldown", () => {
+  afterEach(() => {
+    clearLxDeadHostCache();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("主域名建连超时失败后进入短时冷却，再次取链 0ms 快败切备用线路", async () => {
+    clearLxDeadHostCache();
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes("dead.example.com")) {
+        throw new Error("failed to connect to dead.example.com timed out");
+      }
+      return new Response(
+        JSON.stringify({ url: "https://cdn.example.com/song.m4a" }),
+        { status: 200 }
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const id = "imp_cooldown_" + Math.random().toString(36).slice(2);
+    const script = `
+      const { EVENT_NAMES, on, send, request } = globalThis.lx
+      const fetchJson = (url) => new Promise((resolve, reject) => {
+        request(url, { method: 'GET' }, (err, resp) => {
+          if (err) reject(err); else resolve(resp.body);
+        });
+      });
+      on(EVENT_NAMES.request, async ({ action, info }) => {
+        if (action !== 'musicUrl') return null;
+        try {
+          return await fetchJson('https://dead.example.com/api?mid=' + info.songmid);
+        } catch {
+          return await fetchJson('https://backup.example.com/api?mid=' + info.songmid);
+        }
+      });
+      send(EVENT_NAMES.inited, { sources: { tx: { name: 'QQ音乐', actions: ['musicUrl'], qualitys: ['320k'] } } });
+    `;
+    const rt = getLxRuntime(id, script, "tx");
+
+    // 第一次请求：dead.example.com 触发一次网络调用并失败，回退 backup.example.com 成功
+    const first = await lxGetUrl(rt, TRACK(id, "qq", "m1") as never, 320);
+    expect(first).toBe("https://cdn.example.com/song.m4a");
+    expect(
+      fetchMock.mock.calls.filter(([u]) =>
+        String(u).includes("dead.example.com")
+      )
+    ).toHaveLength(1);
+
+    // 第二次请求同专辑另一首歌：dead.example.com 处于冷却期，不再真正发网络请求，直接秒走 backup
+    const second = await lxGetUrl(rt, TRACK(id, "qq", "m2") as never, 320);
+    expect(second).toBe("https://cdn.example.com/song.m4a");
+    expect(
+      fetchMock.mock.calls.filter(([u]) =>
+        String(u).includes("dead.example.com")
+      )
+    ).toHaveLength(1);
+    expect(
+      fetchMock.mock.calls.filter(([u]) =>
+        String(u).includes("backup.example.com")
+      )
+    ).toHaveLength(2);
+
+    clearLxRuntime(id);
   });
 });

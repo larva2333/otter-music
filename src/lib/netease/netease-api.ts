@@ -421,6 +421,104 @@ export const getShuffledRecommendSongs = async (
   return songs.map((s) => convertSongToMusicTrack(s as NeteaseSong));
 };
 
+export interface NeteasePlayRecordItem {
+  track: MusicTrack;
+  playCount: number;
+  score: number;
+}
+
+/**
+ * 单曲相似歌曲推荐（/weapi/v1/discovery/simiSong）。
+ * 给一首有版权的网易曲目 ID，返回风格最接近的若干首推荐歌曲。
+ */
+export const getSimiSongs = async (
+  songId: string | number,
+  cookie: string = ""
+): Promise<MusicTrack[]> => {
+  const numericId = Number(String(songId).replace(/^(netrack_|ne_track_)/, ""));
+  if (!Number.isFinite(numericId) || numericId <= 0) return [];
+  const finalCookie = resolveRequestCookie(cookie);
+  const r = await requestWeapi<{ songs?: NeteaseSong[]; code?: number }>(
+    `${BASE_URL}/weapi/v1/discovery/simiSong`,
+    { songid: numericId, limit: 10, offset: 0 },
+    finalCookie
+  );
+  const songs = r.data?.songs ?? [];
+  return songs
+    .filter((s) => s && s.id && s.name)
+    .map((s) => convertSongToMusicTrack(s));
+};
+
+/**
+ * 网易云私人 FM（/weapi/v1/radio/get）：根据账号听歌偏好实时下发推荐单曲。
+ */
+export const getPersonalFmSongs = async (
+  cookie: string = ""
+): Promise<MusicTrack[]> => {
+  const finalCookie = resolveRequestCookie(cookie);
+  const r = await requestWeapi<{ data?: NeteaseSong[]; code?: number }>(
+    `${BASE_URL}/weapi/v1/radio/get`,
+    {},
+    finalCookie
+  );
+  const songs = r.data?.data ?? [];
+  return songs
+    .filter((s) => s && s.id && s.name)
+    .map((s) => convertSongToMusicTrack(s));
+};
+
+/**
+ * 用户听歌排行（/weapi/v1/play/record）。
+ * type=1 为最近一周常听，type=0 为所有时间常听；需账号登录且未关闭排行权限。
+ */
+export const getPlayRecord = async (
+  uid: number,
+  type: 0 | 1 = 1,
+  cookie: string = ""
+): Promise<NeteasePlayRecordItem[]> => {
+  if (!Number.isFinite(uid) || uid <= 0) return [];
+  const finalCookie = resolveRequestCookie(cookie);
+  try {
+    const raw = await cachedFetch<
+      { playCount?: number; score?: number; song?: NeteaseSong }[]
+    >(
+      `netease:play-record:${uid}:${type}:${finalCookie.slice(-16)}`,
+      async () => {
+        const r = await requestWeapi<{
+          weekData?: {
+            playCount?: number;
+            score?: number;
+            song?: NeteaseSong;
+          }[];
+          allData?: {
+            playCount?: number;
+            score?: number;
+            song?: NeteaseSong;
+          }[];
+          code?: number;
+        }>(`${BASE_URL}/weapi/v1/play/record`, { uid, type }, finalCookie);
+        const list = type === 1 ? r.data?.weekData : r.data?.allData;
+        return Array.isArray(list) ? list : [];
+      },
+      TTL_SHORT
+    );
+    return (raw ?? [])
+      .filter((item) => item?.song?.id && item?.song?.name)
+      .map((item) => ({
+        track: convertSongToMusicTrack(item.song as NeteaseSong),
+        playCount: item.playCount ?? 0,
+        score: item.score ?? 0,
+      }));
+  } catch (e) {
+    logger.warn(
+      "NetEase",
+      "getPlayRecord failed",
+      e instanceof Error ? e : undefined
+    );
+    return [];
+  }
+};
+
 export const getPlaylistDetail = (playlistId: string, cookie: string = "") => {
   const realId = playlistId.replace(/^(neplaylist_|ne_playlist_)/, "");
   return cachedFetch<PlaylistDetail>(

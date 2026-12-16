@@ -13,23 +13,54 @@ export interface StreamProbeResult {
  */
 const PROBE_CACHE_TTL_MS = 30_000;
 const probeCache = new Map<string, { result: StreamProbeResult; at: number }>();
+const inflightProbes = new Map<string, Promise<StreamProbeResult>>();
+
+function isLoopbackUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return (
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "::1" ||
+      parsed.hostname === "[::1]"
+    );
+  } catch {
+    return false;
+  }
+}
 
 export async function probeStreamUrl(url: string): Promise<StreamProbeResult> {
   if (!isXiaoAiSupported() || !url.startsWith("http")) {
     return { ok: true, status: 0 };
   }
+  // 本地文件（https://localhost/_capacitor_file_/...）与本地代理不走原生远程 HTTP 探活
+  if (isLoopbackUrl(url)) {
+    return { ok: true, status: 200 };
+  }
   const cached = probeCache.get(url);
   if (cached && Date.now() - cached.at < PROBE_CACHE_TTL_MS) {
     return cached.result;
   }
-  const res = await XiaoAi.probeStreamUrl({ url });
-  if (res.ok) {
-    probeCache.set(url, { result: res, at: Date.now() });
+  const existing = inflightProbes.get(url);
+  if (existing) {
+    return existing;
   }
-  return res;
+  const task = XiaoAi.probeStreamUrl({ url })
+    .then((res) => {
+      if (res.ok) {
+        probeCache.set(url, { result: res, at: Date.now() });
+      }
+      return res;
+    })
+    .finally(() => {
+      inflightProbes.delete(url);
+    });
+  inflightProbes.set(url, task);
+  return task;
 }
 
 /** 测试用：清空探活缓存 */
 export function clearStreamProbeCache(): void {
   probeCache.clear();
+  inflightProbes.clear();
 }

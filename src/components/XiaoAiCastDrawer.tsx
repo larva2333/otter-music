@@ -24,21 +24,20 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from "@/components/ui/drawer";
+import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { cn } from "@/lib/utils";
-import { openXiaomiLogin } from "@/plugins/webview-login";
 import {
   XiaoAi,
   isXiaoAiSupported,
   type QrLoginStartResult,
 } from "@/plugins/xiaoai";
 import {
+  fetchXiaomiUserProfile,
   getDeviceList,
-  parseXiaomiCookie,
   playerPause,
   playerPlay,
   playerSetVolume,
@@ -69,6 +68,7 @@ export function XiaoAiCastDrawer({
     speakerVolume,
     lastError,
     setAuth,
+    setProfile,
     logout,
     setDevices,
     setSelectedDeviceId,
@@ -80,12 +80,6 @@ export function XiaoAiCastDrawer({
   } = useXiaoAiStore();
 
   const [loadingDevices, setLoadingDevices] = useState(false);
-  const [loggingIn, setLoggingIn] = useState(false);
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [loginMode, setLoginMode] = useState<"qr" | "password" | "webview">(
-    "qr"
-  );
   const [qrState, setQrState] = useState<QrLoginStartResult | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [qrExpired, setQrExpired] = useState(false);
@@ -129,129 +123,6 @@ export function XiaoAiCastDrawer({
     }
   }, [open, auth, devices.length, loadingDevices, refreshDevices]);
 
-  const handlePasswordLogin = async () => {
-    if (!isXiaoAiSupported()) {
-      toast.error("当前安装包未包含小爱投放原生插件，请先同步构建 Android 端");
-      return;
-    }
-    const user = username.trim();
-    if (!user || !password) {
-      toast.error("请输入小米账号和密码");
-      return;
-    }
-    setLoggingIn(true);
-    try {
-      const res = await XiaoAi.loginWithPassword({
-        username: user,
-        password,
-      });
-
-      if (res.needVerify && res.notificationUrl) {
-        toast("需要二次安全验证，请在弹出的页面中完成验证");
-        const verifyResult = await openXiaomiLogin(res.notificationUrl);
-        if (!verifyResult?.cookie) return;
-        const ok = await completeLoginFromWebViewCookie(verifyResult.cookie);
-        if (!ok) {
-          toast.error("验证后未获取到完整登录凭证，请重试");
-          return;
-        }
-        toast.success("小米账号登录成功");
-        await refreshDevices();
-        return;
-      }
-
-      if (!res.userId || !res.serviceToken) {
-        toast.error("未获取到小米账号登录凭证，请重试");
-        return;
-      }
-
-      setAuth({
-        userId: res.userId,
-        serviceToken: res.serviceToken,
-        passToken: res.passToken,
-        deviceId: res.deviceId,
-      });
-      setPassword("");
-      toast.success("小米账号登录成功");
-      await refreshDevices();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "登录失败，请重试";
-      toast.error(msg);
-    } finally {
-      setLoggingIn(false);
-    }
-  };
-
-  const completeLoginFromWebViewCookie = async (
-    cookieStr: string
-  ): Promise<boolean> => {
-    const kv = new Map<string, string>();
-    for (const part of cookieStr.split(";")) {
-      const idx = part.indexOf("=");
-      if (idx <= 0) continue;
-      const k = part.slice(0, idx).trim();
-      const v = part.slice(idx + 1).trim();
-      if (k && v && v.toUpperCase() !== "EXPIRED") kv.set(k, v);
-    }
-    const userId = kv.get("userId") || kv.get("cUserId");
-    const passToken = kv.get("passToken");
-
-    // api2.mina.mi.com 下拿到的 serviceToken 可直接使用；
-    // 若仅拿到 V1_passport token 则用 passToken 换取 micoapi serviceToken
-    const direct = parseXiaomiCookie(cookieStr);
-    if (direct && !direct.serviceToken.includes("V1_passport")) {
-      setAuth(direct);
-      return true;
-    }
-
-    if (userId && passToken) {
-      const refreshed = await XiaoAi.refreshServiceToken({
-        userId,
-        passToken,
-        deviceId: kv.get("deviceId"),
-      });
-      setAuth({
-        userId: refreshed.userId,
-        serviceToken: refreshed.serviceToken,
-        passToken: refreshed.passToken || passToken,
-        deviceId: refreshed.deviceId,
-      });
-      return true;
-    }
-
-    if (direct) {
-      setAuth(direct);
-      return true;
-    }
-    return false;
-  };
-
-  const handleWebViewLogin = async () => {
-    if (!isXiaoAiSupported()) {
-      toast.error("当前安装包未包含小爱投放原生插件，请先同步构建 Android 端");
-      return;
-    }
-    setLoggingIn(true);
-    try {
-      const result = await openXiaomiLogin();
-      if (!result?.cookie) return;
-
-      const ok = await completeLoginFromWebViewCookie(result.cookie);
-      if (!ok) {
-        toast.error("未获取到小米账号 passToken，请重试");
-        return;
-      }
-
-      toast.success("小米账号登录成功");
-      await refreshDevices();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "登录失败，请重试";
-      toast.error(msg);
-    } finally {
-      setLoggingIn(false);
-    }
-  };
-
   const handleLogout = async () => {
     const ok = await confirmDialog({
       title: "确定要退出小米账号吗？",
@@ -264,18 +135,57 @@ export function XiaoAiCastDrawer({
     toast.success("已退出小米账号");
   };
 
-  const handleSelectDevice = (device: XiaoAiDevice) => {
-    if (!isXiaoAiSupported()) {
+  const activateCastSync = (
+    device: XiaoAiDevice = selectedDevice!
+  ): boolean => {
+    if (!device || !isXiaoAiSupported()) {
       toast.error("当前环境不支持小爱音箱投放");
-      return;
+      return false;
     }
-    const wasEnabled = castEnabled;
+    const wasEnabled = useXiaoAiStore.getState().castEnabled;
     setSelectedDeviceId(device.deviceID);
     setCastEnabled(true);
     if (!wasEnabled && useMusicStore.getState().queue.length > 0) {
       useMusicStore.getState().incrementUrlRecoveryKey();
     }
+    return true;
+  };
+
+  const handleSelectDevice = (device: XiaoAiDevice) => {
+    if (!activateCastSync(device)) return;
     toast.success(`已切换投放到 ${device.alias || device.name}`);
+  };
+
+  const handleSpeakerSwitchTrack = (offset: -1 | 1) => {
+    if (!selectedDevice) return;
+    const ms = useMusicStore.getState();
+    if (ms.queue.length === 0) {
+      toast("当前播放队列为空");
+      return;
+    }
+    if (!castEnabled && !activateCastSync(selectedDevice)) return;
+    ms.setCurrentIndexAndPlay(
+      (ms.currentIndex + offset + ms.queue.length) % ms.queue.length
+    );
+  };
+
+  const handleSpeakerPlayOrPause = () => {
+    if (!selectedDevice) return;
+    const ms = useMusicStore.getState();
+    if (castEnabled) {
+      ms.togglePlay();
+      return;
+    }
+    if (ms.queue.length > 0) {
+      if (!activateCastSync(selectedDevice)) return;
+      ms.setUserGesture();
+      ms.setIsPlaying(true);
+      return;
+    }
+    void runSpeakerCommand(
+      () => playerPlay(selectedDevice.deviceID),
+      "已发送播放指令"
+    );
   };
 
   const handleVolumeCommit = async (values: number[]) => {
@@ -355,23 +265,14 @@ export function XiaoAiCastDrawer({
   }, []);
 
   useEffect(() => {
-    if (!open || auth || loginMode !== "qr") return;
+    if (!open || auth) return;
     if (!qrState && !qrLoading && !qrExpired && !qrError) {
       void loadQrCode();
     }
-  }, [
-    open,
-    auth,
-    loginMode,
-    qrState,
-    qrLoading,
-    qrExpired,
-    qrError,
-    loadQrCode,
-  ]);
+  }, [open, auth, qrState, qrLoading, qrExpired, qrError, loadQrCode]);
 
   useEffect(() => {
-    if (!open || auth || loginMode !== "qr" || !qrState || qrExpired) {
+    if (!open || auth || !qrState || qrExpired) {
       return;
     }
     let cancelled = false;
@@ -396,6 +297,9 @@ export function XiaoAiCastDrawer({
             });
             setQrState(null);
             toast.success("小米账号登录成功");
+            void fetchXiaomiUserProfile(poll.userId).then((profile) => {
+              if (profile) setProfile(profile);
+            });
             await refreshDevices();
             return;
           }
@@ -410,7 +314,7 @@ export function XiaoAiCastDrawer({
     return () => {
       cancelled = true;
     };
-  }, [open, auth, loginMode, qrState, qrExpired, setAuth, refreshDevices]);
+  }, [open, auth, qrState, qrExpired, setAuth, setProfile, refreshDevices]);
 
   const isCompatibilityOn = selectedDevice
     ? shouldUsePlayMusicApi(
@@ -447,170 +351,95 @@ export function XiaoAiCastDrawer({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-1 rounded-lg bg-muted p-1 text-xs">
-                <button
-                  type="button"
-                  onClick={() => setLoginMode("qr")}
-                  className={cn(
-                    "rounded-md py-1.5 font-medium transition-colors",
-                    loginMode === "qr"
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground"
+              <div className="flex flex-col items-center gap-3 py-1">
+                <div className="relative flex h-44 w-44 items-center justify-center rounded-xl bg-white p-3 shadow-xs">
+                  {qrLoading ? (
+                    <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+                  ) : qrState?.loginUrl ? (
+                    <QRCodeSVG value={qrState.loginUrl} size={152} />
+                  ) : qrState?.qr ? (
+                    <img
+                      src={qrState.qr}
+                      alt="小米登录二维码"
+                      className="h-full w-full object-contain"
+                    />
+                  ) : (
+                    <QrCode className="h-10 w-10 text-muted-foreground/50" />
                   )}
-                >
-                  扫码 / 米家
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLoginMode("password")}
-                  className={cn(
-                    "rounded-md py-1.5 font-medium transition-colors",
-                    loginMode === "password"
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground"
-                  )}
-                >
-                  账号密码
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLoginMode("webview")}
-                  className={cn(
-                    "rounded-md py-1.5 font-medium transition-colors",
-                    loginMode === "webview"
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground"
-                  )}
-                >
-                  网页授权
-                </button>
-              </div>
-
-              {loginMode === "qr" ? (
-                <div className="flex flex-col items-center gap-3 py-1">
-                  <div className="relative flex h-44 w-44 items-center justify-center rounded-xl bg-white p-3 shadow-xs">
-                    {qrLoading ? (
-                      <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
-                    ) : qrState?.loginUrl ? (
-                      <QRCodeSVG value={qrState.loginUrl} size={152} />
-                    ) : qrState?.qr ? (
-                      <img
-                        src={qrState.qr}
-                        alt="小米登录二维码"
-                        className="h-full w-full object-contain"
-                      />
-                    ) : (
-                      <QrCode className="h-10 w-10 text-muted-foreground/50" />
-                    )}
-                    {(qrExpired || qrError) && (
-                      <button
-                        type="button"
-                        onClick={loadQrCode}
-                        className="absolute inset-0 flex flex-col items-center justify-center gap-1 rounded-xl bg-black/70 px-2 text-center text-white text-xs font-medium"
-                      >
-                        <RefreshCw className="h-5 w-5" />
-                        {qrExpired
-                          ? "二维码已过期，点击刷新"
-                          : "获取失败，点击重试"}
-                      </button>
-                    )}
-                  </div>
-                  <p className="text-xs text-muted-foreground text-center">
-                    请使用手机米家 App / 小米相机扫码，或点击下方按钮直接授权
-                  </p>
-                  <div className="flex w-full gap-2">
-                    {qrState && (
-                      <Button
-                        className="flex-1"
-                        onClick={async () => {
-                          try {
-                            await XiaoAi.openScannerWithQr({
-                              qrUrl: qrState.qr,
-                            });
-                          } catch (e) {
-                            toast.error(
-                              e instanceof Error ? e.message : "无法打开扫一扫"
-                            );
-                          }
-                        }}
-                      >
-                        <Camera className="mr-1.5 h-4 w-4" />
-                        相机扫码
-                      </Button>
-                    )}
-                    <Button
-                      variant="outline"
-                      size="icon"
+                  {(qrExpired || qrError) && (
+                    <button
+                      type="button"
                       onClick={loadQrCode}
-                      disabled={qrLoading}
-                      aria-label="刷新二维码"
+                      className="absolute inset-0 flex flex-col items-center justify-center gap-1 rounded-xl bg-black/70 px-2 text-center text-white text-xs font-medium"
                     >
-                      <RefreshCw
-                        className={cn("h-4 w-4", qrLoading && "animate-spin")}
-                      />
-                    </Button>
-                  </div>
+                      <RefreshCw className="h-5 w-5" />
+                      {qrExpired
+                        ? "二维码已过期，点击刷新"
+                        : "获取失败，点击重试"}
+                    </button>
+                  )}
                 </div>
-              ) : loginMode === "password" ? (
-                <div className="space-y-2.5">
-                  <Input
-                    value={username}
-                    onChange={(e) => setUsername(e.target.value)}
-                    placeholder="小米账号（手机号 / 邮箱 / 小米ID）"
-                    autoComplete="username"
-                    disabled={loggingIn}
-                  />
-                  <Input
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="密码"
-                    autoComplete="current-password"
-                    disabled={loggingIn}
-                  />
+                <p className="text-xs text-muted-foreground text-center">
+                  请使用手机米家 App / 小米相机扫码，或点击下方按钮直接授权
+                </p>
+                <div className="flex w-full gap-2">
+                  {qrState && (
+                    <Button
+                      className="flex-1"
+                      onClick={async () => {
+                        try {
+                          await XiaoAi.openScannerWithQr({
+                            qrUrl: qrState.qr,
+                          });
+                        } catch (e) {
+                          toast.error(
+                            e instanceof Error ? e.message : "无法打开扫一扫"
+                          );
+                        }
+                      }}
+                    >
+                      <Camera className="mr-1.5 h-4 w-4" />
+                      相机扫码
+                    </Button>
+                  )}
                   <Button
-                    className="w-full"
-                    onClick={handlePasswordLogin}
-                    disabled={loggingIn}
+                    variant="outline"
+                    size="icon"
+                    onClick={loadQrCode}
+                    disabled={qrLoading}
+                    aria-label="刷新二维码"
                   >
-                    {loggingIn ? (
-                      <>
-                        <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                        正在登录...
-                      </>
-                    ) : (
-                      "登录小米账号"
-                    )}
+                    <RefreshCw
+                      className={cn("h-4 w-4", qrLoading && "animate-spin")}
+                    />
                   </Button>
                 </div>
-              ) : (
-                <Button
-                  className="w-full"
-                  onClick={handleWebViewLogin}
-                  disabled={loggingIn}
-                >
-                  {loggingIn ? (
-                    <>
-                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                      正在打开小米登录...
-                    </>
-                  ) : (
-                    "打开小米登录页"
-                  )}
-                </Button>
-              )}
+              </div>
             </div>
           ) : (
             <>
               {/* 账号栏 */}
-              <div className="flex items-center justify-between rounded-xl border border-border/60 bg-card/60 px-3.5 py-2.5">
-                <div className="min-w-0">
-                  <p className="text-xs text-muted-foreground">
-                    已登录小米账号
-                  </p>
-                  <p className="text-sm font-medium truncate">
-                    UID: {auth.userId}
-                  </p>
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/60 px-3.5 py-2.5">
+                <div className="flex items-center gap-3 min-w-0">
+                  <Avatar className="h-9 w-9 shrink-0">
+                    {auth.avatarUrl ? (
+                      <AvatarImage
+                        src={auth.avatarUrl}
+                        alt={auth.nickname || "小米账号"}
+                      />
+                    ) : null}
+                    <AvatarFallback>
+                      {auth.nickname?.[0] || "米"}
+                    </AvatarFallback>
+                  </Avatar>
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium truncate">
+                      {auth.nickname || "小米账号"}
+                    </p>
+                    <p className="text-xs text-muted-foreground truncate">
+                      UID: {auth.userId}
+                    </p>
+                  </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <Button
@@ -746,14 +575,7 @@ export function XiaoAiCastDrawer({
                         size="sm"
                         className="h-9 gap-1 text-xs"
                         disabled={sendingCmd}
-                        onClick={() => {
-                          const ms = useMusicStore.getState();
-                          if (ms.queue.length === 0) return;
-                          ms.setCurrentIndexAndPlay(
-                            (ms.currentIndex - 1 + ms.queue.length) %
-                              ms.queue.length
-                          );
-                        }}
+                        onClick={() => handleSpeakerSwitchTrack(-1)}
                       >
                         <SkipBack className="h-3.5 w-3.5" />
                         上一首
@@ -763,22 +585,9 @@ export function XiaoAiCastDrawer({
                         size="sm"
                         className="h-9 gap-1 text-xs"
                         disabled={sendingCmd}
-                        onClick={() => {
-                          const ms = useMusicStore.getState();
-                          if (castEnabled) {
-                            ms.togglePlay();
-                          } else {
-                            void runSpeakerCommand(
-                              () =>
-                                isPlaying
-                                  ? playerPause(selectedDevice.deviceID)
-                                  : playerPlay(selectedDevice.deviceID),
-                              isPlaying ? "已发送暂停指令" : "已发送播放指令"
-                            );
-                          }
-                        }}
+                        onClick={handleSpeakerPlayOrPause}
                       >
-                        {isPlaying ? (
+                        {castEnabled && isPlaying ? (
                           <>
                             <Pause className="h-3.5 w-3.5" />
                             暂停
@@ -795,13 +604,7 @@ export function XiaoAiCastDrawer({
                         size="sm"
                         className="h-9 gap-1 text-xs"
                         disabled={sendingCmd}
-                        onClick={() => {
-                          const ms = useMusicStore.getState();
-                          if (ms.queue.length === 0) return;
-                          ms.setCurrentIndexAndPlay(
-                            (ms.currentIndex + 1) % ms.queue.length
-                          );
-                        }}
+                        onClick={() => handleSpeakerSwitchTrack(1)}
                       >
                         <SkipForward className="h-3.5 w-3.5" />
                         下一首
@@ -814,9 +617,7 @@ export function XiaoAiCastDrawer({
                         onClick={() =>
                           void runSpeakerCommand(async () => {
                             await playerStop(selectedDevice.deviceID);
-                            if (castEnabled) {
-                              useMusicStore.getState().setIsPlaying(false);
-                            }
+                            useMusicStore.getState().setIsPlaying(false);
                           }, "已停止音箱播放")
                         }
                       >
@@ -873,7 +674,8 @@ export function XiaoAiCastDrawer({
                         局域网手机中转全部音频
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        本地/B站默认中转；直链播不出时可开启全量中转
+                        本地/B站默认中转；需与音箱同局域网，开启 VPN
+                        时可能导致音箱连不上手机中转
                       </p>
                     </div>
                     <Switch

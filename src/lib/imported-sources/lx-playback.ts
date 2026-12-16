@@ -166,33 +166,13 @@ export async function resolveViaLxPlayback(
   const all = useImportedSourcesStore
     .getState()
     .sources.filter((s) => s.kind === "lx" && s.enabled && !!s.script);
+  if (all.length === 0) return null;
 
-  // 很多脚本的 inited 是异步的（要先请求自己的服务端拿 token/域名）。
-  // 不等它，getLxSourcePlatforms 只能退回导入时猜的 sourceCode，
-  // 于是「支持 wy 的源」会被误判成只支持 tx 而从不尝试。
-  await Promise.all(
-    all.map((s) =>
-      withTimeout(
-        getLxRuntime(
-          s.id,
-          s.script as string,
-          s.sourceCode || platform
-        ).waitInited(1500),
-        1500
-      )
-    )
-  );
-
-  const candidates = all.filter((s) =>
-    getLxSourcePlatforms(s).includes(platform)
-  );
-  if (candidates.length === 0) return null;
-
-  // 并发竞速：每个源独立取链 + 探测，第一个拿到完整可播直链的立即胜出。
-  // 已胜出后其余源的结果直接丢弃（请求还在跑，但不会再改结果）。
+  // 并发竞速：每个源各自独立等待自身异步 inited（最多 1500ms）后检查平台并取链 + 探测，
+  // 避免个别损坏/慢启动脚本拖住已经就绪的快源起跑。
   return new Promise((resolve) => {
     let settled = false;
-    let pending = candidates.length;
+    let pending = all.length;
 
     const finish = (result: LxPlaybackResult | null) => {
       if (settled) return;
@@ -208,13 +188,20 @@ export async function resolveViaLxPlayback(
       }
     };
 
-    for (const source of candidates) {
+    for (const source of all) {
       void (async () => {
         const runtime = getLxRuntime(
           source.id,
           source.script as string,
           source.sourceCode || platform
         );
+        if (!runtime.inited) {
+          await withTimeout(runtime.waitInited(1500), 1500);
+        }
+        if (settled || !getLxSourcePlatforms(source).includes(platform)) {
+          finish(null);
+          return;
+        }
         if (!runtime.handler) {
           finish(null);
           return;

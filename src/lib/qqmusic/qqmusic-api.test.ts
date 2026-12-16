@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   parseQqMusicUrl,
   buildQqPlaylistApiPath,
   parseQqPlaylistResponse,
   convertQqSongToMusicTrack,
+  resolveQqAlbumMid,
 } from "./qqmusic-api";
 
 // ============================================================
@@ -175,5 +176,85 @@ describe("convertQqSongToMusicTrack", () => {
     });
 
     expect(track.pic_id).toBe("");
+  });
+});
+
+describe("resolveQqAlbumMid", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("smartbox 未命中歌手一致项时，优先通过带歌手的 QQ 搜索定位原唱专辑（如 Jay / 11月的萧邦）", async () => {
+    const fetchMock = vi
+      .fn()
+      // 1. smartbox 只返回别人同名或无关专辑
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: {
+              album: {
+                itemlist: [{ mid: "001OTHER", name: "Jay", singer: "Favor" }],
+              },
+            },
+          }),
+          { status: 200 }
+        )
+      )
+      // 2. client_search_cp 搜 "11月的萧邦 周杰伦" 返回原唱专辑
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            code: 0,
+            data: {
+              song: {
+                list: [
+                  {
+                    songmid: "s1",
+                    songname: "夜曲",
+                    singer: [{ name: "周杰伦" }],
+                    albumname: "十一月的萧邦",
+                    albummid: "0024bjiL2aocxT",
+                    interval: 226,
+                  },
+                ],
+              },
+            },
+          }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mid = await resolveQqAlbumMid("11月的萧邦", "周杰伦");
+    expect(mid).toBe("0024bjiL2aocxT");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("单曲搜索也未找到原唱专辑时，回退 smartbox 仅名匹配兼容不同署名", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: {
+              album: {
+                itemlist: [{ mid: "001BLANK", name: "范特西", singer: "" }],
+              },
+            },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ code: 0, data: { song: { list: [] } } }),
+          { status: 200 }
+        )
+      );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const mid = await resolveQqAlbumMid("范特西", "周杰伦");
+    expect(mid).toBe("001BLANK");
   });
 });
